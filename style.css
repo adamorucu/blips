@@ -26,7 +26,8 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
-html, body { margin: 0; height: 100%; }
+/* iOS reads overscroll-behavior for the page bounce from html, not body. */
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
 body {
   background: var(--secondary);
   color: var(--foreground);
@@ -120,3 +121,6 @@ body.typing .app { padding-bottom: 10px; }
 
 /* Column so the Next pill stretches to full width, as it did before the wrapper. */
 .controls { display: flex; flex-direction: column; }
+
+/* Scrolling inside these stops at their edges instead of moving the page. */
+.card, .list, textarea { overscroll-behavior: contain; }

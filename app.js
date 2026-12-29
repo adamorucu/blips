@@ -385,6 +385,16 @@ ui.card.addEventListener('click', () => {
   if (!ui.composer.hidden) ui.entryText.blur();
 });
 
+// Stop iOS from dragging the whole page when a drag starts outside a scrollable area.
+document.addEventListener(
+  'touchmove',
+  (e) => {
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target?.closest('.card, .list, textarea')) e.preventDefault();
+  },
+  { passive: false },
+);
+
 // Size the app to the visible area, so the composer sits on top of the iOS keyboard.
 const vv = window.visualViewport;
 function fitViewport() {
