@@ -41,8 +41,10 @@ button {
 }
 svg { display: block; }
 
+/* Fixed and sized to the visual viewport (set from app.js), so the composer sits right above the iOS keyboard. */
 .app {
-  height: 100dvh; max-width: 520px; margin: 0 auto;
+  position: fixed; left: 0; right: 0; top: var(--app-top, 0px);
+  height: var(--app-h, 100dvh); max-width: 520px; margin: 0 auto;
   display: flex; flex-direction: column;
   padding: calc(env(safe-area-inset-top) + 8px) 16px calc(env(safe-area-inset-bottom) + 12px);
 }
@@ -68,6 +70,10 @@ svg { display: block; }
         box-shadow: 0 4px 18px var(--shadow); display: flex; flex-direction: column; overflow-y: auto; }
 .card .t { font-size: 26px; font-weight: 650; line-height: 1.25; letter-spacing: -.01em; white-space: pre-wrap; overflow-wrap: anywhere; }
 .card.empty .t { font-size: 17px; font-weight: 500; color: var(--muted-foreground); text-align: center; margin: auto 0; }
+.entries { margin-top: 18px; display: flex; flex-direction: column; gap: 14px; }
+.entries:empty { display: none; }
+.e { font-size: 16px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.e i { font-style: normal; color: var(--muted-foreground); font-size: 12px; display: block; margin-bottom: 2px; }
 .grow { flex: 1; }
 .meta { font-size: 13px; color: var(--muted-foreground); margin-top: 12px; }
 
@@ -83,7 +89,20 @@ svg { display: block; }
         display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 16px; font-weight: 600; }
 .next:disabled { opacity: .4; cursor: default; }
 
-.plus:active, .circ:active, .next:not(:disabled):active { transform: scale(.95); }
+.circ:disabled { opacity: .4; cursor: default; }
+
+.plus:active, .circ:not(:disabled):active, .next:not(:disabled):active, .go:not(:disabled):active { transform: scale(.95); }
+
+/* Entry composer */
+body.typing .app { padding-bottom: 10px; }
+.composer { display: flex; align-items: flex-end; gap: 8px; padding-top: 12px; }
+.composer textarea { flex: 1; min-width: 0; max-height: 132px; resize: none; border: 0; outline: none;
+                     background: var(--card); color: inherit; font: inherit; font-size: 16px; line-height: 1.35;
+                     padding: 11px 16px; border-radius: 22px; box-shadow: 0 2px 8px var(--shadow); }
+.composer textarea::placeholder { color: var(--muted-foreground); }
+.go { flex: none; width: 44px; height: 44px; border-radius: 50%; background: var(--primary); color: var(--primary-foreground);
+      display: flex; align-items: center; justify-content: center; }
+.go:disabled { opacity: .4; cursor: default; }
 
 /* All */
 .list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
@@ -98,3 +117,6 @@ svg { display: block; }
 .newcard textarea { display: block; width: 100%; border: 0; outline: none; resize: none; background: transparent; color: inherit;
                     font: inherit; font-size: 24px; font-weight: 650; line-height: 1.25; letter-spacing: -.01em; }
 .newcard textarea::placeholder { color: var(--muted-foreground); font-weight: 500; }
+
+/* Column so the Next pill stretches to full width, as it did before the wrapper. */
+.controls { display: flex; flex-direction: column; }

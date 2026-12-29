@@ -158,25 +158,109 @@ const ui = {
   viewNew: el('view-new', HTMLElement),
   card: el('card', HTMLDivElement),
   cardText: el('card-text', HTMLDivElement),
+  cardEntries: el('card-entries', HTMLDivElement),
   cardMeta: el('card-meta', HTMLDivElement),
+  controls: el('controls', HTMLDivElement),
+  addEntry: el('add-entry', HTMLButtonElement),
+  composer: el('composer', HTMLDivElement),
+  entryText: el('entry-text', HTMLTextAreaElement),
+  entrySave: el('entry-save', HTMLButtonElement),
   next: el('next', HTMLButtonElement),
   list: el('list', HTMLDivElement),
   newText: el('new-text', HTMLTextAreaElement),
   tabs: /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[data-tab]')]),
 };
 
+/** @returns {Blip | undefined} */
+function currentBlip() {
+  return blips.find((b) => b.id === currentId);
+}
+
+/** @param {Blip} updated */
+function replaceBlip(updated) {
+  blips = blips.map((b) => (b.id === updated.id ? updated : b));
+}
+
+/** Entries show oldest first, so the card reads as a dated log. */
 function renderFeed() {
-  const blip = blips.find((b) => b.id === currentId);
+  const blip = currentBlip();
   ui.card.classList.toggle('empty', !blip);
-  ui.card.scrollTop = 0;
   if (blip) {
     ui.cardText.textContent = blip.text;
+    ui.cardEntries.replaceChildren(
+      ...blip.entries.map((entry) => {
+        const e = document.createElement('div');
+        e.className = 'e';
+        const date = document.createElement('i');
+        date.textContent = shortDate(entry.at);
+        e.append(date, entry.text);
+        return e;
+      }),
+    );
     ui.cardMeta.textContent = `captured ${shortDate(blip.createdAt)} · seen ${blip.seenCount}×`;
   } else {
     ui.cardText.textContent = blips.length ? 'Nothing in the feed right now.' : 'No blips yet. Tap + to add one.';
+    ui.cardEntries.replaceChildren();
     ui.cardMeta.textContent = '';
   }
   ui.next.disabled = !blip;
+  ui.addEntry.disabled = !blip;
+}
+
+// ---------- Entry composer ----------
+
+/** Unsaved entry text, kept while the keyboard is closed and dropped when the blip changes. */
+let draft = { id: /** @type {string | null} */ (null), text: '' };
+
+function sizeEntryText() {
+  ui.entryText.style.height = 'auto';
+  ui.entryText.style.height = `${ui.entryText.scrollHeight}px`;
+  ui.entrySave.disabled = ui.entryText.value.trim() === '';
+}
+
+function openComposer() {
+  const blip = currentBlip();
+  if (!blip) return;
+  if (draft.id !== blip.id) draft = { id: blip.id, text: '' };
+  ui.controls.hidden = true;
+  ui.composer.hidden = false;
+  document.body.classList.add('typing');
+  ui.entryText.value = draft.text;
+  sizeEntryText();
+  // Focus inside the tap handler, or iOS won't raise the keyboard.
+  ui.entryText.focus();
+}
+
+function closeComposer() {
+  if (ui.composer.hidden) return;
+  draft.text = ui.entryText.value;
+  ui.composer.hidden = true;
+  ui.controls.hidden = false;
+  document.body.classList.remove('typing');
+  ui.entryText.blur();
+}
+
+async function saveEntry() {
+  const text = ui.entryText.value.trim();
+  const blip = currentBlip();
+  if (!text || !blip) return;
+  const now = Date.now();
+  const updated = { ...blip, entries: [...blip.entries, { text, at: now }], updatedAt: now };
+  ui.entrySave.disabled = true;
+  try {
+    await saveBlip(updated);
+  } catch (err) {
+    alert(`Could not save: ${err}`);
+    ui.entrySave.disabled = false;
+    return;
+  }
+  replaceBlip(updated);
+  ui.entryText.value = '';
+  closeComposer();
+  // The blur handler may have closed the composer during the save and kept the text as a draft.
+  draft = { id: updated.id, text: '' };
+  renderFeed();
+  ui.card.scrollTop = ui.card.scrollHeight;
 }
 
 function renderAll() {
@@ -204,6 +288,7 @@ function renderAll() {
 
 /** @param {Tab} next */
 function showTab(next) {
+  closeComposer();
   tab = next;
   for (const b of ui.tabs) b.classList.toggle('on', b.dataset.tab === tab);
   ui.topMain.hidden = false;
@@ -211,11 +296,14 @@ function showTab(next) {
   ui.viewNew.hidden = true;
   ui.viewFeed.hidden = tab !== 'feed';
   ui.viewAll.hidden = tab !== 'all';
-  if (tab === 'feed') renderFeed();
-  else renderAll();
+  if (tab === 'feed') {
+    renderFeed();
+    ui.card.scrollTop = 0;
+  } else renderAll();
 }
 
 function openNew() {
+  closeComposer();
   ui.newText.value = '';
   ui.save.disabled = true;
   ui.topMain.hidden = true;
@@ -244,7 +332,7 @@ async function saveNew() {
 }
 
 async function next() {
-  const blip = blips.find((b) => b.id === currentId);
+  const blip = currentBlip();
   if (!blip) return;
   const now = Date.now();
   const updated = { ...blip, seenCount: blip.seenCount + 1, lastSeenAt: now, updatedAt: now };
@@ -254,9 +342,10 @@ async function next() {
     alert(`Could not save: ${err}`);
     return;
   }
-  blips = blips.map((b) => (b.id === updated.id ? updated : b));
+  replaceBlip(updated);
   currentId = pickRandom(updated.id);
   renderFeed();
+  ui.card.scrollTop = 0;
 }
 
 // ---------- Wiring ----------
@@ -281,6 +370,31 @@ ui.newText.addEventListener('keydown', (e) => {
   }
 });
 ui.next.addEventListener('click', next);
+
+ui.addEntry.addEventListener('click', openComposer);
+ui.entrySave.addEventListener('click', saveEntry);
+ui.entryText.addEventListener('input', sizeEntryText);
+// Closing the keyboard closes the composer and keeps the draft. The delay lets a tap on Save land first.
+ui.entryText.addEventListener('blur', () => {
+  setTimeout(() => {
+    if (document.activeElement !== ui.entryText) closeComposer();
+  }, 150);
+});
+// iOS keeps the keyboard up when a non-input is tapped, so tapping the card closes it.
+ui.card.addEventListener('click', () => {
+  if (!ui.composer.hidden) ui.entryText.blur();
+});
+
+// Size the app to the visible area, so the composer sits on top of the iOS keyboard.
+const vv = window.visualViewport;
+function fitViewport() {
+  if (!vv) return;
+  const root = document.documentElement.style;
+  root.setProperty('--app-h', `${vv.height}px`);
+  root.setProperty('--app-top', `${vv.offsetTop}px`);
+}
+vv?.addEventListener('resize', fitViewport);
+vv?.addEventListener('scroll', fitViewport);
 
 async function start() {
   try {
