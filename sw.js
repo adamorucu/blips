@@ -2,7 +2,7 @@
 /// <reference lib="webworker" />
 
 // Bump this whenever any file in FILES changes, or the phone keeps the old ones.
-const CACHE = 'blips-v7';
+const CACHE = 'blips-v8';
 
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.json', './icon.png'];
 

@@ -160,6 +160,45 @@ function weekdayDate(ms) {
   return new Date(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '');
 }
 
+// ---------- Obsidian ----------
+
+const VAULT = 'vault';
+
+/**
+ * A file name Obsidian accepts: no forbidden characters, one line, at most 100 characters.
+ * @param {string} text
+ */
+function noteTitle(text) {
+  const clean = text
+    .replace(/[\\/:*?"<>|#^[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[.\s]+/, '')
+    .trim();
+  const short = clean.length > 100 ? clean.slice(0, 100).trim() : clean;
+  return short || 'Blip';
+}
+
+/**
+ * The note: the full blip text when the title had to change, then the entries as a dated list.
+ * @param {Blip} blip
+ */
+function noteContent(blip) {
+  const lines = [];
+  if (noteTitle(blip.text) !== blip.text.trim()) lines.push(blip.text.trim(), '');
+  for (const entry of blip.entries) {
+    const date = new Date(entry.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+    // Indent later lines so a multi-line entry stays one list item.
+    lines.push(`- ${date}: ${entry.text.replace(/\n/g, '\n  ')}`);
+  }
+  return lines.join('\n');
+}
+
+/** @param {Blip} blip */
+function obsidianUrl(blip) {
+  const file = `+inbox/${noteTitle(blip.text)}`;
+  return `obsidian://new?vault=${encodeURIComponent(VAULT)}&file=${encodeURIComponent(file)}&content=${encodeURIComponent(noteContent(blip))}`;
+}
+
 // ---------- DOM ----------
 
 /**
@@ -205,6 +244,8 @@ const ui = {
   snoozeOpts: /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[data-snooze]')]),
   archive: el('archive', HTMLButtonElement),
   toast: el('toast', HTMLDivElement),
+  toastText: el('toast-text', HTMLSpanElement),
+  obsidian: el('obsidian', HTMLButtonElement),
   undo: el('undo', HTMLButtonElement),
   list: el('list', HTMLDivElement),
   newText: el('new-text', HTMLTextAreaElement),
@@ -239,7 +280,8 @@ function renderFeed() {
       }),
     );
     let meta = `captured ${shortDate(blip.createdAt)}\nseen ${blip.seenCount}\u00d7`;
-    if (blip.archivedAt) meta += ' \u00b7 archived';
+    if (blip.sentToObsidianAt) meta += ' \u00b7 in Obsidian';
+    else if (blip.archivedAt) meta += ' \u00b7 archived';
     else if (blip.snoozedUntil && blip.snoozedUntil > Date.now()) meta += ` \u00b7 \u263e ${shortDate(blip.snoozedUntil)}`;
     ui.cardMeta.textContent = meta;
   } else {
@@ -251,6 +293,7 @@ function renderFeed() {
   ui.next.hidden = !!detailId;
   ui.addEntry.disabled = !blip;
   ui.snooze.disabled = !blip;
+  ui.obsidian.disabled = !blip;
 }
 
 // ---------- Entry composer ----------
@@ -342,11 +385,13 @@ function openSheet() {
   if (!blip) return;
   const now = Date.now();
   const snoozed = !!blip.snoozedUntil && blip.snoozedUntil > now;
-  const archived = !!blip.archivedAt;
-  // An archived blip can only be brought back. A snoozed one can also be snoozed again or archived.
+  const sent = !!blip.sentToObsidianAt;
+  // An archived or sent blip can only be brought back. A snoozed one can also be snoozed again or archived.
+  const archived = !!blip.archivedAt || sent;
   ui.restore.hidden = !archived && !snoozed;
-  ui.restore.firstChild && (ui.restore.firstChild.textContent = archived ? 'Unarchive' : 'Unsnooze');
-  ui.sheetTitle.textContent = archived ? 'Archived' : 'Snooze until…';
+  ui.restore.firstChild &&
+    (ui.restore.firstChild.textContent = sent ? 'Back to feed' : archived ? 'Unarchive' : 'Unsnooze');
+  ui.sheetTitle.textContent = sent ? 'In Obsidian' : archived ? 'Archived' : 'Snooze until…';
   for (const opt of ui.snoozeOpts) opt.hidden = archived;
   ui.archive.hidden = archived;
   const sep = ui.sheet.querySelector('.sep');
@@ -383,24 +428,37 @@ async function snooze(length) {
   if (updated) showNext(updated.id);
 }
 
-/** Clears the snooze or the archive, so the blip is back in the feed. */
+/** Clears the snooze, the archive or the send, so the blip is back in the feed. */
 async function restore() {
   const blip = currentBlip();
   closeSheet();
   if (!blip) return;
-  const changes = blip.archivedAt ? { archivedAt: null } : { snoozedUntil: null };
+  const changes =
+    blip.archivedAt || blip.sentToObsidianAt ? { archivedAt: null, sentToObsidianAt: null } : { snoozedUntil: null };
   if (await updateBlip(blip, changes)) renderFeed();
 }
 
-/** @type {string | null} */
-let undoId = null;
+/** The last archive or send from the feed, which Undo reverts. @type {{ id: string, field: 'archivedAt' | 'sentToObsidianAt' } | null} */
+let undoChange = null;
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let undoTimer;
 
 function hideUndo() {
   clearTimeout(undoTimer);
-  undoId = null;
+  undoChange = null;
   ui.toast.hidden = true;
+}
+
+/**
+ * @param {string} id
+ * @param {'archivedAt' | 'sentToObsidianAt'} field
+ */
+function showUndo(id, field) {
+  clearTimeout(undoTimer);
+  undoChange = { id, field };
+  ui.toastText.textContent = field === 'archivedAt' ? 'Archived' : 'Sent to Obsidian';
+  ui.toast.hidden = false;
+  undoTimer = setTimeout(hideUndo, 5000);
 }
 
 async function archive() {
@@ -415,18 +473,32 @@ async function archive() {
     return;
   }
   showNext(updated.id);
-  clearTimeout(undoTimer);
-  undoId = updated.id;
-  ui.toast.hidden = false;
-  undoTimer = setTimeout(hideUndo, 5000);
+  showUndo(updated.id, 'archivedAt');
 }
 
-/** Brings the archived blip back and shows it again. */
-async function undoArchive() {
-  const blip = blips.find((b) => b.id === undoId);
+/** Opens a new note in +inbox, then takes the blip out of the feed. */
+async function sendToObsidian() {
+  const blip = currentBlip();
+  if (!blip) return;
+  // Navigate inside the tap handler so iOS allows the switch to Obsidian. The save below starts before the page is suspended.
+  window.location.href = obsidianUrl(blip);
+  const updated = await updateBlip(blip, { sentToObsidianAt: Date.now() });
+  if (!updated) return;
+  if (detailId) {
+    renderFeed();
+    return;
+  }
+  showNext(updated.id);
+  showUndo(updated.id, 'sentToObsidianAt');
+}
+
+/** Reverts the last archive or send and shows the blip again. A sent note stays in Obsidian. */
+async function undoLast() {
+  const change = undoChange;
+  const blip = change && blips.find((b) => b.id === change.id);
   hideUndo();
-  if (!blip || !blip.archivedAt) return;
-  const updated = await updateBlip(blip, { archivedAt: null });
+  if (!change || !blip || !blip[change.field]) return;
+  const updated = await updateBlip(blip, { [change.field]: null });
   if (!updated) return;
   currentId = updated.id;
   renderFeed();
@@ -449,7 +521,8 @@ function renderAll() {
     date.textContent = relativeDay(b.createdAt);
     m.append(date);
     let label = '';
-    if (b.archivedAt) label = 'Archived';
+    if (b.sentToObsidianAt) label = '\u25c6 in Obsidian';
+    else if (b.archivedAt) label = 'Archived';
     else if (b.snoozedUntil && b.snoozedUntil > now) label = `\u263e ${shortDate(b.snoozedUntil)}`;
     if (label) {
       const pill = document.createElement('span');
@@ -457,7 +530,7 @@ function renderAll() {
       pill.textContent = label;
       m.append(pill);
     }
-    item.classList.toggle('archived', !!b.archivedAt);
+    item.classList.toggle('archived', !!b.archivedAt || !!b.sentToObsidianAt);
     item.append(t, m);
     return item;
   });
@@ -595,7 +668,8 @@ for (const opt of ui.snoozeOpts) {
   opt.addEventListener('click', () => snooze(/** @type {SnoozeLength} */ (opt.dataset.snooze)));
 }
 ui.archive.addEventListener('click', archive);
-ui.undo.addEventListener('click', undoArchive);
+ui.undo.addEventListener('click', undoLast);
+ui.obsidian.addEventListener('click', sendToObsidian);
 
 ui.addEntry.addEventListener('click', openComposer);
 ui.entrySave.addEventListener('click', saveEntry);
