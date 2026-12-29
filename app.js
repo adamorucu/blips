@@ -20,6 +20,7 @@
  * @property {number | null} snoozedUntil
  * @property {number | null} archivedAt
  * @property {number | null} sentToObsidianAt
+ * @property {number | null} deletedAt  hidden everywhere, but kept so a backup or sync can carry the delete
  */
 
 /** @typedef {'feed' | 'all'} Tab */
@@ -75,13 +76,15 @@ let currentId = null;
 let tab = 'feed';
 /** The blip opened from All, or null when the feed is showing. @type {string | null} */
 let detailId = null;
+/** Ids ticked in All while choosing blips to delete, or null when not choosing. @type {Set<string> | null} */
+let selected = null;
 
 /**
  * @param {Blip} b
  * @param {number} now
  */
 function inFeed(b, now) {
-  return !b.archivedAt && !b.sentToObsidianAt && !(b.snoozedUntil && b.snoozedUntil > now);
+  return !b.deletedAt && !b.archivedAt && !b.sentToObsidianAt && !(b.snoozedUntil && b.snoozedUntil > now);
 }
 
 /**
@@ -112,6 +115,7 @@ function newBlip(text) {
     snoozedUntil: null,
     archivedAt: null,
     sentToObsidianAt: null,
+    deletedAt: null,
   };
   return blip;
 }
@@ -217,6 +221,13 @@ const ui = {
   topMain: el('top-main', HTMLElement),
   topNew: el('top-new', HTMLElement),
   topDetail: el('top-detail', HTMLElement),
+  topSelect: el('top-select', HTMLElement),
+  select: el('select', HTMLButtonElement),
+  selectCancel: el('select-cancel', HTMLButtonElement),
+  selectCount: el('select-count', HTMLDivElement),
+  deleteBtn: el('delete', HTMLButtonElement),
+  toastFeed: el('toast-feed', HTMLDivElement),
+  toastAll: el('toast-all', HTMLDivElement),
   back: el('back', HTMLButtonElement),
   sheetTitle: el('sheet-title', HTMLDivElement),
   restore: el('restore', HTMLButtonElement),
@@ -448,7 +459,11 @@ async function restore() {
   if (await updateBlip(blip, changes)) renderFeed();
 }
 
-/** The last archive or send from the feed, which Undo reverts. @type {{ id: string, field: 'archivedAt' | 'sentToObsidianAt' } | null} */
+/**
+ * The last archive or send from the feed, or delete from All, which Undo reverts.
+ * @typedef {'archivedAt' | 'sentToObsidianAt' | 'deletedAt'} UndoField
+ * @type {{ ids: string[], field: UndoField } | null}
+ */
 let undoChange = null;
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let undoTimer;
@@ -460,13 +475,16 @@ function hideUndo() {
 }
 
 /**
- * @param {string} id
- * @param {'archivedAt' | 'sentToObsidianAt'} field
+ * @param {string[]} ids
+ * @param {UndoField} field
  */
-function showUndo(id, field) {
+function showUndo(ids, field) {
   clearTimeout(undoTimer);
-  undoChange = { id, field };
-  ui.toastText.textContent = field === 'archivedAt' ? 'Archived' : 'Sent to Obsidian';
+  undoChange = { ids, field };
+  ui.toastText.textContent =
+    field === 'archivedAt' ? 'Archived' : field === 'sentToObsidianAt' ? 'Sent to Obsidian' : `Deleted ${ids.length}`;
+  // The message floats over the card in the feed and over the list in All.
+  (field === 'deletedAt' ? ui.toastAll : ui.toastFeed).append(ui.toast);
   ui.toast.hidden = false;
   undoTimer = setTimeout(hideUndo, 5000);
 }
@@ -483,7 +501,7 @@ async function archive() {
     return;
   }
   showNext(updated.id);
-  showUndo(updated.id, 'archivedAt');
+  showUndo([updated.id], 'archivedAt');
 }
 
 /** Opens a new note in +inbox, then takes the blip out of the feed. */
@@ -498,25 +516,90 @@ async function sendToObsidian() {
     return;
   }
   showNext(updated.id);
-  showUndo(updated.id, 'sentToObsidianAt');
+  showUndo([updated.id], 'sentToObsidianAt');
 }
 
-/** Reverts the last archive or send and shows the blip again. A sent note stays in Obsidian. */
+/** Reverts the last archive, send or delete. A sent note stays in Obsidian. */
 async function undoLast() {
   const change = undoChange;
-  const blip = change && blips.find((b) => b.id === change.id);
   hideUndo();
-  if (!change || !blip || !blip[change.field]) return;
-  const updated = await updateBlip(blip, { [change.field]: null });
-  if (!updated) return;
-  currentId = updated.id;
+  if (!change) return;
+  const field = change.field;
+  const now = Date.now();
+  const back = blips.filter((b) => change.ids.includes(b.id) && b[field]).map((b) => ({ ...b, [field]: null, updatedAt: now }));
+  if (back.length === 0) return;
+  try {
+    await saveBlips(back);
+  } catch (err) {
+    alert(`Could not save: ${err}`);
+    return;
+  }
+  for (const b of back) replaceBlip(b);
+  if (field === 'deletedAt') {
+    if (tab === 'all' && !detailId) renderAll();
+    return;
+  }
+  currentId = back[0].id;
   renderFeed();
   ui.card.scrollTop = 0;
 }
 
+// ---------- Delete ----------
+
+/** Shows the select header and the tick circles in All. */
+function renderSelect() {
+  const on = !!selected;
+  ui.topSelect.hidden = !on;
+  ui.topMain.hidden = on;
+  ui.list.classList.toggle('selecting', on);
+  const n = selected?.size ?? 0;
+  ui.selectCount.textContent = n === 0 ? 'Select blips' : `${n} selected`;
+  ui.deleteBtn.disabled = n === 0;
+  for (const item of ui.list.querySelectorAll('.item')) {
+    if (item instanceof HTMLElement) item.classList.toggle('sel', !!item.dataset.id && !!selected?.has(item.dataset.id));
+  }
+}
+
+function startSelect() {
+  hideUndo();
+  selected = new Set();
+  renderSelect();
+}
+
+function endSelect() {
+  selected = null;
+  renderSelect();
+}
+
+/** @param {string} id */
+function toggleSelected(id) {
+  if (!selected) return;
+  if (selected.has(id)) selected.delete(id);
+  else selected.add(id);
+  renderSelect();
+}
+
+/** Marks the ticked blips deleted. They stay in the database, so Undo and backups still have them. */
+async function deleteSelected() {
+  if (!selected || selected.size === 0) return;
+  const ids = [...selected];
+  const now = Date.now();
+  const gone = blips.filter((b) => ids.includes(b.id)).map((b) => ({ ...b, deletedAt: now, updatedAt: now }));
+  try {
+    await saveBlips(gone);
+  } catch (err) {
+    alert(`Could not delete: ${err}`);
+    return;
+  }
+  for (const b of gone) replaceBlip(b);
+  endSelect();
+  renderAll();
+  showUndo(ids, 'deletedAt');
+}
+
 function renderAll() {
   const now = Date.now();
-  const sorted = [...blips].sort((a, b) => b.createdAt - a.createdAt);
+  const sorted = blips.filter((b) => !b.deletedAt).sort((a, b) => b.createdAt - a.createdAt);
   const nodes = sorted.map((b) => {
     const item = document.createElement('div');
     item.className = 'item';
@@ -550,6 +633,7 @@ function renderAll() {
     nodes.push(empty);
   }
   ui.list.replaceChildren(...nodes);
+  if (selected) renderSelect();
 }
 
 /**
@@ -559,11 +643,15 @@ function renderAll() {
 function showTab(next, { keepSheet = false } = {}) {
   closeComposer();
   if (!keepSheet) closeSheet();
+  selected = null;
+  ui.topSelect.hidden = true;
+  ui.list.classList.remove('selecting');
   detailId = null;
   ui.topDetail.hidden = true;
   ui.metaMain.append(ui.cardMeta);
   ui.cardMeta.hidden = next !== 'feed';
   ui.backup.hidden = next !== 'all';
+  ui.select.hidden = next !== 'all';
   tab = next;
   // The feed blip may have been snoozed or archived from All.
   const shown = blips.find((b) => b.id === currentId);
@@ -740,6 +828,7 @@ function parseBlip(raw) {
     snoozedUntil: num(b.snoozedUntil),
     archivedAt: num(b.archivedAt),
     sentToObsidianAt: num(b.sentToObsidianAt),
+    deletedAt: num(b.deletedAt),
   };
 }
 
@@ -841,10 +930,15 @@ ui.restore.addEventListener('click', restore);
 ui.back.addEventListener('click', () => showTab('all'));
 ui.list.addEventListener('click', (e) => {
   const item = e.target instanceof Element ? e.target.closest('.item') : null;
-  if (item instanceof HTMLElement && item.dataset.id) openDetail(item.dataset.id);
+  if (!(item instanceof HTMLElement) || !item.dataset.id) return;
+  if (selected) toggleSelected(item.dataset.id);
+  else openDetail(item.dataset.id);
 });
 ui.dim.addEventListener('click', closeSheet);
 ui.backup.addEventListener('click', openBackup);
+ui.select.addEventListener('click', startSelect);
+ui.selectCancel.addEventListener('click', endSelect);
+ui.deleteBtn.addEventListener('click', deleteSelected);
 ui.exportBtn.addEventListener('click', exportBlips);
 ui.importBtn.addEventListener('click', () => ui.importFile.click());
 ui.importFile.addEventListener('change', () => {

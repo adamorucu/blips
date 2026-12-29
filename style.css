@@ -166,3 +166,15 @@ body.typing .app { padding-bottom: 10px; }
 .item .m { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap; }
 .item.archived .t { color: var(--muted-foreground); }
+
+/* Choosing blips to delete in All */
+#meta-main { display: flex; align-items: center; gap: 10px; }
+.selectbtn { font-size: 15px; font-weight: 600; }
+.danger { color: #e5484d; font-weight: 600; }
+.danger:disabled { opacity: .4; cursor: default; }
+.list.selecting .item { position: relative; padding-left: 50px; }
+.list.selecting .item::before { content: ''; position: absolute; left: 16px; top: 50%; width: 22px; height: 22px; margin-top: -11px;
+                                border-radius: 50%; border: 2px solid var(--border); box-sizing: border-box; }
+.list.selecting .item.sel::before { background: var(--primary); border-color: var(--primary);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 12.5l4 4 8-9'/%3E%3C/svg%3E");
+  background-size: 14px; background-position: center; background-repeat: no-repeat; }

@@ -25,6 +25,7 @@
       <button type="button" class="plus" id="backup" aria-label="Backup" hidden>
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
       </button>
+      <button type="button" class="textbtn selectbtn" id="select" hidden>Select</button>
     </div>
     <div class="seg" role="tablist">
       <button type="button" role="tab" data-tab="feed" class="on">Feed</button>
@@ -43,6 +44,12 @@
     <div class="meta-slot right" id="meta-detail"></div>
   </header>
 
+  <header class="top" id="top-select" hidden>
+    <button type="button" class="textbtn muted" id="select-cancel">Cancel</button>
+    <div class="title" id="select-count">Select blips</div>
+    <button type="button" class="textbtn danger" id="delete" disabled>Delete</button>
+  </header>
+
   <header class="top" id="top-new" hidden>
     <button type="button" class="textbtn muted" id="cancel">Cancel</button>
     <div class="title">New blip</div>
@@ -54,7 +61,7 @@
       <div class="t" id="card-text"></div>
       <div class="entries" id="card-entries"></div>
     </div>
-    <div class="toast-anchor">
+    <div class="toast-anchor" id="toast-feed">
       <div class="toast" id="toast" role="status" hidden><span id="toast-text">Archived</span><span class="dot">·</span><button type="button" id="undo">Undo</button></div>
     </div>
     <div class="controls" id="controls">
@@ -93,6 +100,7 @@
 
   <section class="view" id="view-all" hidden>
     <div class="list" id="list"></div>
+    <div class="toast-anchor" id="toast-all"></div>
   </section>
 
   <section class="view" id="view-new" hidden>
