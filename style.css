@@ -99,9 +99,11 @@ svg { display: block; }
         display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 16px; font-weight: 600; }
 .next:disabled { opacity: .4; cursor: default; }
 
-.circ:disabled { opacity: .4; cursor: default; }
+.circ:disabled, a.circ:not([href]) { opacity: .4; cursor: default; }
+/* The Obsidian button is a real link: iOS home-screen apps only open other apps from a tapped link. */
+a.circ { text-decoration: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; cursor: pointer; }
 
-.plus:active, .circ:not(:disabled):active, .next:not(:disabled):active, .go:not(:disabled):active { transform: scale(.95); }
+.plus:active, .circ:not(:disabled):not(a:not([href])):active, .next:not(:disabled):active, .go:not(:disabled):active { transform: scale(.95); }
 
 /* Entry composer */
 body.typing .app { padding-bottom: 10px; }

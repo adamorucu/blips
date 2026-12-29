@@ -245,7 +245,7 @@ const ui = {
   archive: el('archive', HTMLButtonElement),
   toast: el('toast', HTMLDivElement),
   toastText: el('toast-text', HTMLSpanElement),
-  obsidian: el('obsidian', HTMLButtonElement),
+  obsidian: el('obsidian', HTMLAnchorElement),
   undo: el('undo', HTMLButtonElement),
   list: el('list', HTMLDivElement),
   newText: el('new-text', HTMLTextAreaElement),
@@ -293,7 +293,9 @@ function renderFeed() {
   ui.next.hidden = !!detailId;
   ui.addEntry.disabled = !blip;
   ui.snooze.disabled = !blip;
-  ui.obsidian.disabled = !blip;
+  // Kept up to date on every render, so the tap itself follows the link.
+  if (blip) ui.obsidian.href = obsidianUrl(blip);
+  else ui.obsidian.removeAttribute('href');
 }
 
 // ---------- Entry composer ----------
@@ -480,8 +482,7 @@ async function archive() {
 async function sendToObsidian() {
   const blip = currentBlip();
   if (!blip) return;
-  // Navigate inside the tap handler so iOS allows the switch to Obsidian. The save below starts before the page is suspended.
-  window.location.href = obsidianUrl(blip);
+  // The link itself opens Obsidian. This only records the send; it starts before the page is suspended.
   const updated = await updateBlip(blip, { sentToObsidianAt: Date.now() });
   if (!updated) return;
   if (detailId) {
