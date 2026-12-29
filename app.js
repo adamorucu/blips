@@ -231,6 +231,13 @@ const ui = {
   cardEntries: el('card-entries', HTMLDivElement),
   cardMeta: el('card-meta', HTMLDivElement),
   metaMain: el('meta-main', HTMLDivElement),
+  backup: el('backup', HTMLButtonElement),
+  backupSheet: el('backup-sheet', HTMLDivElement),
+  exportBtn: el('export', HTMLButtonElement),
+  exportSub: el('export-sub', HTMLSpanElement),
+  importBtn: el('import', HTMLButtonElement),
+  importFile: el('import-file', HTMLInputElement),
+  backupStatus: el('backup-status', HTMLDivElement),
   metaDetail: el('meta-detail', HTMLDivElement),
   controls: el('controls', HTMLDivElement),
   addEntry: el('add-entry', HTMLButtonElement),
@@ -409,6 +416,7 @@ function openSheet() {
 function closeSheet() {
   ui.dim.hidden = true;
   ui.sheet.hidden = true;
+  ui.backupSheet.hidden = true;
 }
 
 /** Snoozing counts as seen. @param {SnoozeLength} length */
@@ -544,14 +552,18 @@ function renderAll() {
   ui.list.replaceChildren(...nodes);
 }
 
-/** @param {Tab} next */
-function showTab(next) {
+/**
+ * @param {Tab} next
+ * @param {{ keepSheet?: boolean }} [opts]  keepSheet leaves an open sheet open, so the import result stays visible.
+ */
+function showTab(next, { keepSheet = false } = {}) {
   closeComposer();
-  closeSheet();
+  if (!keepSheet) closeSheet();
   detailId = null;
   ui.topDetail.hidden = true;
   ui.metaMain.append(ui.cardMeta);
   ui.cardMeta.hidden = next !== 'feed';
+  ui.backup.hidden = next !== 'all';
   tab = next;
   // The feed blip may have been snoozed or archived from All.
   const shown = blips.find((b) => b.id === currentId);
@@ -634,6 +646,173 @@ async function next() {
   ui.card.scrollTop = 0;
 }
 
+// ---------- Export and import ----------
+
+const EXPORT_FORMAT = 'blips-export';
+const LAST_EXPORT_KEY = 'blips.lastExportAt';
+
+/** @returns {number | null} */
+function lastExportAt() {
+  try {
+    const v = Number(localStorage.getItem(LAST_EXPORT_KEY));
+    return v > 0 ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function renderBackupSheet() {
+  const last = lastExportAt();
+  if (!last) ui.exportSub.textContent = 'never exported';
+  else {
+    const days = Math.floor((Date.now() - last) / 86400000);
+    ui.exportSub.textContent = `last: ${days === 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`}`;
+  }
+}
+
+function openBackup() {
+  renderBackupSheet();
+  ui.backupStatus.textContent = '';
+  ui.dim.hidden = false;
+  ui.backupSheet.hidden = false;
+}
+
+/** Every blip with every field, including archived and sent ones. */
+async function exportBlips() {
+  const now = Date.now();
+  const json = JSON.stringify({ format: EXPORT_FORMAT, version: 1, exportedAt: now, blips }, null, 2);
+  const d = new Date(now);
+  const name = `blips-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`;
+  const file = new File([json], name, { type: 'application/json' });
+  try {
+    if (navigator.canShare?.({ files: [file] })) {
+      // iOS: the share sheet, where "Save to Files" stores it.
+      await navigator.share({ files: [file] });
+    } else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(file);
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    }
+  } catch (err) {
+    // Closing the share sheet is not an export.
+    if (err instanceof DOMException && err.name === 'AbortError') return;
+    ui.backupStatus.textContent = `Export failed: ${err}`;
+    return;
+  }
+  try {
+    localStorage.setItem(LAST_EXPORT_KEY, String(now));
+  } catch {}
+  renderBackupSheet();
+  ui.backupStatus.textContent = `Exported ${blips.length} blips.`;
+}
+
+/**
+ * Checks one blip from a file and fills fields that older exports may lack.
+ * @param {unknown} raw
+ * @returns {Blip | null}
+ */
+function parseBlip(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const b = /** @type {Record<string, unknown>} */ (raw);
+  const num = (/** @type {unknown} */ v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const createdAt = num(b.createdAt);
+  const updatedAt = num(b.updatedAt);
+  if (typeof b.id !== 'string' || !b.id || typeof b.text !== 'string' || createdAt === null || updatedAt === null) return null;
+  if (b.entries !== undefined && !Array.isArray(b.entries)) return null;
+  /** @type {Entry[]} */
+  const entries = [];
+  for (const e of /** @type {unknown[]} */ (b.entries ?? [])) {
+    const entry = /** @type {Record<string, unknown> | null} */ (e && typeof e === 'object' ? e : null);
+    const at = num(entry?.at);
+    if (!entry || typeof entry.text !== 'string' || at === null) return null;
+    entries.push({ text: entry.text, at });
+  }
+  return {
+    id: b.id,
+    text: b.text,
+    entries,
+    createdAt,
+    updatedAt,
+    seenCount: num(b.seenCount) ?? 0,
+    lastSeenAt: num(b.lastSeenAt),
+    snoozedUntil: num(b.snoozedUntil),
+    archivedAt: num(b.archivedAt),
+    sentToObsidianAt: num(b.sentToObsidianAt),
+  };
+}
+
+/**
+ * Writes many blips in one transaction, so a failed import writes nothing.
+ * @param {Blip[]} list
+ * @returns {Promise<void>}
+ */
+async function saveBlips(list) {
+  const db = await dbPromise;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    for (const b of list) store.put(b);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+/**
+ * Merges a backup by id: new blips are added, and for a blip on both sides the newer updatedAt wins.
+ * Nothing on the phone is removed.
+ * @param {File} file
+ */
+async function importFile(file) {
+  /** @type {unknown} */
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch {
+    ui.backupStatus.textContent = 'Not a JSON file. Nothing imported.';
+    return;
+  }
+  const d = /** @type {Record<string, unknown> | null} */ (data && typeof data === 'object' ? data : null);
+  if (!d || d.format !== EXPORT_FORMAT || !Array.isArray(d.blips)) {
+    ui.backupStatus.textContent = 'Not a Blips export. Nothing imported.';
+    return;
+  }
+  /** @type {Blip[]} */
+  const incoming = [];
+  for (const raw of d.blips) {
+    const b = parseBlip(raw);
+    if (!b) {
+      ui.backupStatus.textContent = 'The file has a broken blip. Nothing imported.';
+      return;
+    }
+    incoming.push(b);
+  }
+  const byId = new Map(blips.map((b) => [b.id, b]));
+  /** @type {Blip[]} */
+  const toWrite = [];
+  let added = 0;
+  let updated = 0;
+  for (const b of incoming) {
+    const mine = byId.get(b.id);
+    if (!mine) added++;
+    else if (b.updatedAt > mine.updatedAt) updated++;
+    else continue;
+    toWrite.push(b);
+    byId.set(b.id, b);
+  }
+  try {
+    await saveBlips(toWrite);
+  } catch (err) {
+    ui.backupStatus.textContent = `Import failed: ${err}. Nothing imported.`;
+    return;
+  }
+  blips = [...byId.values()];
+  ui.backupStatus.textContent = `Added ${added}, updated ${updated}, unchanged ${incoming.length - added - updated}.`;
+  showTab(tab, { keepSheet: true });
+}
+
 // ---------- Wiring ----------
 
 for (const b of ui.tabs) {
@@ -665,6 +844,14 @@ ui.list.addEventListener('click', (e) => {
   if (item instanceof HTMLElement && item.dataset.id) openDetail(item.dataset.id);
 });
 ui.dim.addEventListener('click', closeSheet);
+ui.backup.addEventListener('click', openBackup);
+ui.exportBtn.addEventListener('click', exportBlips);
+ui.importBtn.addEventListener('click', () => ui.importFile.click());
+ui.importFile.addEventListener('change', () => {
+  const file = ui.importFile.files?.[0];
+  ui.importFile.value = '';
+  if (file) importFile(file);
+});
 for (const opt of ui.snoozeOpts) {
   opt.addEventListener('click', () => snooze(/** @type {SnoozeLength} */ (opt.dataset.snooze)));
 }

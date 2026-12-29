@@ -57,6 +57,7 @@ svg { display: block; }
 .top > :last-child { justify-self: end; }
 .meta-slot { min-width: 0; }
 .meta-slot.right { text-align: right; }
+.backup-status { font-size: 14px; color: var(--muted-foreground); text-align: center; min-height: 18px; margin-top: 6px; white-space: pre-line; }
 .seg { display: flex; border-radius: 999px; padding: 3px; font-size: 14px; background: var(--card); box-shadow: 0 1px 4px var(--shadow); }
 .seg button { padding: 6px 16px; border-radius: 999px; color: var(--muted-foreground); }
 .seg button.on { background: var(--foreground); color: var(--background); }
