@@ -23,6 +23,7 @@
  */
 
 /** @typedef {'feed' | 'all'} Tab */
+/** @typedef {'day' | 'week' | 'month'} SnoozeLength */
 
 // ---------- IndexedDB ----------
 
@@ -72,6 +73,8 @@ let blips = [];
 let currentId = null;
 /** @type {Tab} */
 let tab = 'feed';
+/** The blip opened from All, or null when the feed is showing. @type {string | null} */
+let detailId = null;
 
 /**
  * @param {Blip} b
@@ -133,6 +136,30 @@ function relativeDay(ms) {
   return shortDate(ms);
 }
 
+/**
+ * Start of the local day a snoozed blip comes back on.
+ * @param {SnoozeLength} length
+ * @param {number} now
+ */
+function snoozeUntil(length, now) {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  if (length === 'day') d.setDate(d.getDate() + 1);
+  else if (length === 'week') d.setDate(d.getDate() + 7);
+  else {
+    const day = d.getDate();
+    d.setMonth(d.getMonth() + 1);
+    // 31 Jan + 1 month should be 28 Feb, not 3 Mar.
+    if (d.getDate() !== day) d.setDate(0);
+  }
+  return d.getTime();
+}
+
+/** @param {number} ms  e.g. "Wed 30 Dec" */
+function weekdayDate(ms) {
+  return new Date(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '');
+}
+
 // ---------- DOM ----------
 
 /**
@@ -150,6 +177,10 @@ function el(id, type) {
 const ui = {
   topMain: el('top-main', HTMLElement),
   topNew: el('top-new', HTMLElement),
+  topDetail: el('top-detail', HTMLElement),
+  back: el('back', HTMLButtonElement),
+  sheetTitle: el('sheet-title', HTMLDivElement),
+  restore: el('restore', HTMLButtonElement),
   plus: el('plus', HTMLButtonElement),
   cancel: el('cancel', HTMLButtonElement),
   save: el('save', HTMLButtonElement),
@@ -160,12 +191,21 @@ const ui = {
   cardText: el('card-text', HTMLDivElement),
   cardEntries: el('card-entries', HTMLDivElement),
   cardMeta: el('card-meta', HTMLDivElement),
+  metaMain: el('meta-main', HTMLDivElement),
+  metaDetail: el('meta-detail', HTMLDivElement),
   controls: el('controls', HTMLDivElement),
   addEntry: el('add-entry', HTMLButtonElement),
   composer: el('composer', HTMLDivElement),
   entryText: el('entry-text', HTMLTextAreaElement),
   entrySave: el('entry-save', HTMLButtonElement),
   next: el('next', HTMLButtonElement),
+  snooze: el('snooze', HTMLButtonElement),
+  dim: el('dim', HTMLDivElement),
+  sheet: el('sheet', HTMLDivElement),
+  snoozeOpts: /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[data-snooze]')]),
+  archive: el('archive', HTMLButtonElement),
+  toast: el('toast', HTMLDivElement),
+  undo: el('undo', HTMLButtonElement),
   list: el('list', HTMLDivElement),
   newText: el('new-text', HTMLTextAreaElement),
   tabs: /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[data-tab]')]),
@@ -173,7 +213,8 @@ const ui = {
 
 /** @returns {Blip | undefined} */
 function currentBlip() {
-  return blips.find((b) => b.id === currentId);
+  const id = detailId ?? currentId;
+  return blips.find((b) => b.id === id);
 }
 
 /** @param {Blip} updated */
@@ -197,14 +238,19 @@ function renderFeed() {
         return e;
       }),
     );
-    ui.cardMeta.textContent = `captured ${shortDate(blip.createdAt)} · seen ${blip.seenCount}×`;
+    let meta = `captured ${shortDate(blip.createdAt)}\nseen ${blip.seenCount}\u00d7`;
+    if (blip.archivedAt) meta += ' \u00b7 archived';
+    else if (blip.snoozedUntil && blip.snoozedUntil > Date.now()) meta += ` \u00b7 \u263e ${shortDate(blip.snoozedUntil)}`;
+    ui.cardMeta.textContent = meta;
   } else {
     ui.cardText.textContent = blips.length ? 'Nothing in the feed right now.' : 'No blips yet. Tap + to add one.';
     ui.cardEntries.replaceChildren();
     ui.cardMeta.textContent = '';
   }
   ui.next.disabled = !blip;
+  ui.next.hidden = !!detailId;
   ui.addEntry.disabled = !blip;
+  ui.snooze.disabled = !blip;
 }
 
 // ---------- Entry composer ----------
@@ -263,17 +309,155 @@ async function saveEntry() {
   ui.card.scrollTop = ui.card.scrollHeight;
 }
 
+// ---------- Snooze and archive ----------
+
+/**
+ * Saves changes to a blip and updates the in-memory list.
+ * @param {Blip} blip
+ * @param {Partial<Blip>} changes
+ * @returns {Promise<Blip | null>}  null when the save failed
+ */
+async function updateBlip(blip, changes) {
+  /** @type {Blip} */
+  const updated = { ...blip, ...changes, updatedAt: Date.now() };
+  try {
+    await saveBlip(updated);
+  } catch (err) {
+    alert(`Could not save: ${err}`);
+    return null;
+  }
+  replaceBlip(updated);
+  return updated;
+}
+
+/** @param {string} leavingId */
+function showNext(leavingId) {
+  currentId = pickRandom(leavingId);
+  renderFeed();
+  ui.card.scrollTop = 0;
+}
+
+function openSheet() {
+  const blip = currentBlip();
+  if (!blip) return;
+  const now = Date.now();
+  const snoozed = !!blip.snoozedUntil && blip.snoozedUntil > now;
+  const archived = !!blip.archivedAt;
+  // An archived blip can only be brought back. A snoozed one can also be snoozed again or archived.
+  ui.restore.hidden = !archived && !snoozed;
+  ui.restore.firstChild && (ui.restore.firstChild.textContent = archived ? 'Unarchive' : 'Unsnooze');
+  ui.sheetTitle.textContent = archived ? 'Archived' : 'Snooze until…';
+  for (const opt of ui.snoozeOpts) opt.hidden = archived;
+  ui.archive.hidden = archived;
+  const sep = ui.sheet.querySelector('.sep');
+  if (sep instanceof HTMLElement) sep.hidden = archived;
+  for (const opt of ui.snoozeOpts) {
+    const span = opt.querySelector('span');
+    if (span) span.textContent = weekdayDate(snoozeUntil(/** @type {SnoozeLength} */ (opt.dataset.snooze), now));
+  }
+  ui.dim.hidden = false;
+  ui.sheet.hidden = false;
+}
+
+function closeSheet() {
+  ui.dim.hidden = true;
+  ui.sheet.hidden = true;
+}
+
+/** Snoozing counts as seen. @param {SnoozeLength} length */
+async function snooze(length) {
+  const blip = currentBlip();
+  closeSheet();
+  if (!blip) return;
+  const now = Date.now();
+  if (detailId) {
+    // Opened from All: stay on the blip, and don't count it as seen.
+    if (await updateBlip(blip, { snoozedUntil: snoozeUntil(length, now) })) renderFeed();
+    return;
+  }
+  const updated = await updateBlip(blip, {
+    snoozedUntil: snoozeUntil(length, now),
+    seenCount: blip.seenCount + 1,
+    lastSeenAt: now,
+  });
+  if (updated) showNext(updated.id);
+}
+
+/** Clears the snooze or the archive, so the blip is back in the feed. */
+async function restore() {
+  const blip = currentBlip();
+  closeSheet();
+  if (!blip) return;
+  const changes = blip.archivedAt ? { archivedAt: null } : { snoozedUntil: null };
+  if (await updateBlip(blip, changes)) renderFeed();
+}
+
+/** @type {string | null} */
+let undoId = null;
+/** @type {ReturnType<typeof setTimeout> | undefined} */
+let undoTimer;
+
+function hideUndo() {
+  clearTimeout(undoTimer);
+  undoId = null;
+  ui.toast.hidden = true;
+}
+
+async function archive() {
+  const blip = currentBlip();
+  closeSheet();
+  if (!blip) return;
+  const updated = await updateBlip(blip, { archivedAt: Date.now() });
+  if (!updated) return;
+  if (detailId) {
+    // Opened from All: stay on the blip. Unarchive is in the sheet, so no Undo message.
+    renderFeed();
+    return;
+  }
+  showNext(updated.id);
+  clearTimeout(undoTimer);
+  undoId = updated.id;
+  ui.toast.hidden = false;
+  undoTimer = setTimeout(hideUndo, 5000);
+}
+
+/** Brings the archived blip back and shows it again. */
+async function undoArchive() {
+  const blip = blips.find((b) => b.id === undoId);
+  hideUndo();
+  if (!blip || !blip.archivedAt) return;
+  const updated = await updateBlip(blip, { archivedAt: null });
+  if (!updated) return;
+  currentId = updated.id;
+  renderFeed();
+  ui.card.scrollTop = 0;
+}
+
 function renderAll() {
+  const now = Date.now();
   const sorted = [...blips].sort((a, b) => b.createdAt - a.createdAt);
   const nodes = sorted.map((b) => {
     const item = document.createElement('div');
     item.className = 'item';
+    item.dataset.id = b.id;
     const t = document.createElement('div');
     t.className = 't';
     t.textContent = b.text;
     const m = document.createElement('div');
     m.className = 'm';
-    m.textContent = relativeDay(b.createdAt);
+    const date = document.createElement('span');
+    date.textContent = relativeDay(b.createdAt);
+    m.append(date);
+    let label = '';
+    if (b.archivedAt) label = 'Archived';
+    else if (b.snoozedUntil && b.snoozedUntil > now) label = `\u263e ${shortDate(b.snoozedUntil)}`;
+    if (label) {
+      const pill = document.createElement('span');
+      pill.className = 'pill';
+      pill.textContent = label;
+      m.append(pill);
+    }
+    item.classList.toggle('archived', !!b.archivedAt);
     item.append(t, m);
     return item;
   });
@@ -289,7 +473,15 @@ function renderAll() {
 /** @param {Tab} next */
 function showTab(next) {
   closeComposer();
+  closeSheet();
+  detailId = null;
+  ui.topDetail.hidden = true;
+  ui.metaMain.append(ui.cardMeta);
+  ui.cardMeta.hidden = next !== 'feed';
   tab = next;
+  // The feed blip may have been snoozed or archived from All.
+  const shown = blips.find((b) => b.id === currentId);
+  if (!shown || !inFeed(shown, Date.now())) currentId = pickRandom(currentId);
   for (const b of ui.tabs) b.classList.toggle('on', b.dataset.tab === tab);
   ui.topMain.hidden = false;
   ui.topNew.hidden = true;
@@ -299,11 +491,31 @@ function showTab(next) {
   if (tab === 'feed') {
     renderFeed();
     ui.card.scrollTop = 0;
-  } else renderAll();
+  } else {
+    const scroll = ui.list.scrollTop;
+    renderAll();
+    ui.list.scrollTop = scroll;
+  }
+}
+
+/** Opens a blip from All in the feed card, with Back instead of the tabs. @param {string} id */
+function openDetail(id) {
+  if (!blips.some((b) => b.id === id)) return;
+  hideUndo();
+  detailId = id;
+  ui.metaDetail.append(ui.cardMeta);
+  ui.cardMeta.hidden = false;
+  ui.topMain.hidden = true;
+  ui.topDetail.hidden = false;
+  ui.viewAll.hidden = true;
+  ui.viewFeed.hidden = false;
+  renderFeed();
+  ui.card.scrollTop = 0;
 }
 
 function openNew() {
   closeComposer();
+  closeSheet();
   ui.newText.value = '';
   ui.save.disabled = true;
   ui.topMain.hidden = true;
@@ -370,6 +582,20 @@ ui.newText.addEventListener('keydown', (e) => {
   }
 });
 ui.next.addEventListener('click', next);
+
+ui.snooze.addEventListener('click', openSheet);
+ui.restore.addEventListener('click', restore);
+ui.back.addEventListener('click', () => showTab('all'));
+ui.list.addEventListener('click', (e) => {
+  const item = e.target instanceof Element ? e.target.closest('.item') : null;
+  if (item instanceof HTMLElement && item.dataset.id) openDetail(item.dataset.id);
+});
+ui.dim.addEventListener('click', closeSheet);
+for (const opt of ui.snoozeOpts) {
+  opt.addEventListener('click', () => snooze(/** @type {SnoozeLength} */ (opt.dataset.snooze)));
+}
+ui.archive.addEventListener('click', archive);
+ui.undo.addEventListener('click', undoArchive);
 
 ui.addEntry.addEventListener('click', openComposer);
 ui.entrySave.addEventListener('click', saveEntry);
