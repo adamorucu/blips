@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Blips</title>
+<meta name="theme-color" content="#f2f2f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f0f11" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Blips">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="app">
+
+  <header class="top" id="top-main">
+    <div class="spacer"></div>
+    <div class="seg" role="tablist">
+      <button type="button" role="tab" data-tab="feed" class="on">Feed</button>
+      <button type="button" role="tab" data-tab="all">All</button>
+    </div>
+    <button type="button" class="plus" id="plus" aria-label="New blip">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+  </header>
+
+  <header class="top" id="top-new" hidden>
+    <button type="button" class="textbtn muted" id="cancel">Cancel</button>
+    <div class="title">New blip</div>
+    <button type="button" class="textbtn save" id="save" disabled>Save</button>
+  </header>
+
+  <section class="view" id="view-feed">
+    <div class="card" id="card">
+      <div class="t" id="card-text"></div>
+      <div class="grow"></div>
+      <div class="meta" id="card-meta"></div>
+    </div>
+    <div class="actions">
+      <div class="act">
+        <button type="button" class="circ" aria-label="Send to Obsidian">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+        </button>
+        <span>Obsidian</span>
+      </div>
+      <div class="act">
+        <button type="button" class="circ big" aria-label="Add entry">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <span>Add entry</span>
+      </div>
+      <div class="act">
+        <button type="button" class="circ" aria-label="Snooze">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+        </button>
+        <span>Snooze</span>
+      </div>
+    </div>
+    <button type="button" class="next" id="next">
+      Next
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+    </button>
+  </section>
+
+  <section class="view" id="view-all" hidden>
+    <div class="list" id="list"></div>
+  </section>
+
+  <section class="view" id="view-new" hidden>
+    <div class="newcard">
+      <textarea id="new-text" rows="4" placeholder="What caught your interest?" enterkeyhint="done" autocomplete="off"></textarea>
+    </div>
+  </section>
+
+</div>
+</body>
+</html>

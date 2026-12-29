@@ -1,0 +1,137 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blips v0 options</title>
+<style>
+  .row { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; padding: 8px 0; max-width: 500px; margin: 0 auto; row-gap: 28px; }
+  .col { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 220px; }
+  .label { font-size: 13px; font-weight: 600; text-align: center; }
+  .sub { font-size: 12px; color: var(--muted-foreground); text-align: center; line-height: 1.35; }
+  .phone {
+    width: 220px; height: 450px; border: 1px solid var(--border); border-radius: 30px;
+    background: var(--card); color: var(--card-foreground); padding: 12px; box-sizing: border-box;
+    display: flex; flex-direction: column; box-shadow: 0 6px 24px rgba(0,0,0,.08); position: relative; overflow: hidden;
+  }
+  .status { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted-foreground); padding: 0 8px 8px; }
+  .muted { color: var(--muted-foreground); }
+  .r { border-radius: var(--radius); }
+  .bd { border: 1px solid var(--border); background: var(--background); }
+
+  /* A: card stack */
+  .stack { position: relative; flex: 1; margin: 6px 4px 0; }
+  .stack .c { position: absolute; inset: 0; padding: 16px; display: flex; flex-direction: column; }
+  .stack .c.b2 { transform: translate(8px, 10px) rotate(3deg); opacity: .5; }
+  .stack .c.b1 { transform: translate(4px, 5px) rotate(1.5deg); opacity: .75; }
+  .stack .c.top { transform: rotate(-4deg) translateX(-10px); }
+  .stack .t { font-size: 17px; line-height: 1.3; flex: 1; }
+  .hint { display: flex; justify-content: space-between; font-size: 11px; padding: 14px 6px 4px; }
+  .fab { position: absolute; right: 16px; bottom: 16px; width: 40px; height: 40px; border-radius: 50%;
+         background: var(--primary); color: var(--primary-foreground); display: flex; align-items: center; justify-content: center; font-size: 22px; }
+
+  /* B: full-screen vertical feed */
+  .full { flex: 1; display: flex; flex-direction: column; margin: -12px; padding: 12px; }
+  .peek { height: 26px; margin: 0 6px; padding: 6px 12px; font-size: 12px; overflow: hidden; }
+  .main { flex: 1; margin: 6px 0; padding: 20px 16px; display: flex; flex-direction: column; justify-content: center; }
+  .main .t { font-size: 22px; line-height: 1.25; }
+  .main .m { font-size: 11px; margin-top: 12px; }
+  .side { position: absolute; right: 18px; bottom: 120px; display: flex; flex-direction: column; gap: 14px; font-size: 18px; text-align: center; }
+  .side span { display: block; font-size: 9px; }
+
+  /* C: capture first */
+  .big { margin: 4px 4px 0; padding: 14px; height: 150px; display: flex; flex-direction: column; }
+  .big .ph { flex: 1; font-size: 16px; }
+  .save { align-self: flex-end; padding: 7px 14px; font-size: 13px; background: var(--primary); color: var(--primary-foreground); border-radius: 999px; }
+  .h { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; margin: 18px 8px 8px; }
+  .mini { margin: 0 4px 8px; padding: 10px 12px; font-size: 13px; }
+  .shuffle { margin: 4px auto 0; font-size: 12px; }
+
+  /* D: journal */
+  .thread { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; padding: 0 4px; }
+  .day { font-size: 10px; text-align: center; margin: 4px 0; }
+  .me { align-self: flex-end; max-width: 80%; padding: 8px 11px; font-size: 13px; border-radius: 14px 14px 4px 14px;
+        background: var(--primary); color: var(--primary-foreground); }
+  .back { align-self: flex-start; max-width: 85%; padding: 8px 11px; font-size: 13px; border-radius: 14px 14px 14px 4px; }
+  .back .k { font-size: 10px; margin-bottom: 3px; }
+  .bar { display: flex; gap: 6px; margin-top: 10px; }
+  .in { flex: 1; padding: 9px 12px; font-size: 12px; border-radius: 999px; }
+  .go { width: 34px; height: 34px; border-radius: 50%; background: var(--primary); color: var(--primary-foreground); display: flex; align-items: center; justify-content: center; }
+</style>
+</head>
+<body>
+<div class="row">
+
+  <div class="col">
+    <div class="phone">
+      <div class="status"><span>9:41</span><span>27 blips</span></div>
+      <div class="stack">
+        <div class="c b2 bd r"></div>
+        <div class="c b1 bd r"></div>
+        <div class="c top bd r">
+          <div class="t">Learn about tea ceremony</div>
+          <div class="muted" style="font-size:11px">12 Nov · seen 2×</div>
+        </div>
+      </div>
+      <div class="hint muted"><span>← skip</span><span>keep →</span></div>
+      <div style="height:48px"></div>
+      <div class="fab">+</div>
+    </div>
+    <div class="label">A · Card stack</div>
+    <div class="sub">Swipe through a shuffled deck. Left and right both mean "next" in v0, so archive can go on one side later.</div>
+  </div>
+
+  <div class="col">
+    <div class="phone">
+      <div class="full">
+        <div class="status"><span>9:41</span><span></span></div>
+        <div class="peek bd r muted">Book: The Dawn of Everything</div>
+        <div class="main bd r">
+          <div class="t">What's the name of that hazy 70s photo aesthetic?</div>
+          <div class="m muted">yesterday · seen once</div>
+        </div>
+        <div class="peek bd r muted">Mom wants to try a corn maze</div>
+        <div class="side muted"><div>✎<span>add</span></div><div>⋯<span>more</span></div></div>
+      </div>
+    </div>
+    <div class="label">B · Endless scroll</div>
+    <div class="sub">Full-screen blips that snap as you scroll, like a social feed. It's built to replace the scroll habit directly.</div>
+  </div>
+
+  <div class="col">
+    <div class="phone">
+      <div class="status"><span>9:41</span><span></span></div>
+      <div class="big bd r">
+        <div class="ph muted">What caught your attention?</div>
+        <div class="save">Save</div>
+      </div>
+      <div class="h muted">Back from before</div>
+      <div class="mini bd r">Learn about tea ceremony</div>
+      <div class="mini bd r">Read the whole Ribbonfarm archive?</div>
+      <div class="mini bd r">Mom wants to try a corn maze</div>
+      <div class="shuffle muted">↻ show three others</div>
+    </div>
+    <div class="label">C · Capture first</div>
+    <div class="sub">Opens with the keyboard up, ready to type. Three random blips sit below, so every capture also brings old ones back.</div>
+  </div>
+
+  <div class="col">
+    <div class="phone">
+      <div class="status"><span>9:41</span><span></span></div>
+      <div class="thread">
+        <div class="day muted">Yesterday</div>
+        <div class="me">What's the name of that hazy 70s photo aesthetic?</div>
+        <div class="back bd"><div class="k muted">from 12 Nov</div>Learn about tea ceremony</div>
+        <div class="day muted">Today</div>
+        <div class="me">Mom wants to try a corn maze</div>
+        <div class="back bd"><div class="k muted">from 3 Dec</div>Read the whole Ribbonfarm archive?</div>
+      </div>
+      <div class="bar"><div class="in bd muted">New blip…</div><div class="go">↑</div></div>
+    </div>
+    <div class="label">D · Chat with yourself</div>
+    <div class="sub">Capture like sending a message. The app replies with an old blip, so resurfacing happens as part of capture.</div>
+  </div>
+
+</div>
+</body>
+</html>

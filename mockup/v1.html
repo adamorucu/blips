@@ -1,0 +1,207 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blips v1 mockup</title>
+<style>
+  .row { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; padding: 8px 0; max-width: 500px; margin: 0 auto; row-gap: 28px; }
+  .col { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 220px; }
+  .label { font-size: 13px; font-weight: 600; text-align: center; }
+  .sub { font-size: 12px; color: var(--muted-foreground); text-align: center; line-height: 1.35; }
+  .phone {
+    width: 220px; height: 450px; border: 1px solid var(--border); border-radius: 30px;
+    background: var(--card); color: var(--card-foreground); padding: 12px; box-sizing: border-box;
+    display: flex; flex-direction: column; box-shadow: 0 6px 24px rgba(0,0,0,.08); position: relative; overflow: hidden;
+  }
+  .muted { color: var(--muted-foreground); }
+  .bd { border: 1px solid var(--border); background: var(--background); }
+  .r { border-radius: var(--radius); }
+
+  .status { font-size: 10px; color: var(--muted-foreground); padding: 0 8px 6px; }
+  .top { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 10px; }
+  .seg { display: flex; border: 1px solid var(--border); border-radius: 999px; padding: 2px; font-size: 12px; background: var(--background); }
+  .seg span { padding: 4px 12px; border-radius: 999px; color: var(--muted-foreground); }
+  .seg .on { background: var(--primary); color: var(--primary-foreground); }
+  .plus { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; font-size: 17px; }
+  .spacer { width: 28px; }
+
+  .card { flex: 1; padding: 14px; display: flex; flex-direction: column; min-height: 0; }
+  .card .t { font-size: 17px; line-height: 1.3; }
+  .entries { margin-top: 12px; display: flex; flex-direction: column; gap: 7px; }
+  .e { font-size: 12px; line-height: 1.35; padding-left: 9px; border-left: 2px solid var(--border); }
+  .e i { font-style: normal; color: var(--muted-foreground); font-size: 10px; display: block; }
+  .grow { flex: 1; }
+  .meta { font-size: 10px; color: var(--muted-foreground); }
+  .swipe { font-size: 10px; color: var(--muted-foreground); text-align: center; padding: 6px 0 2px; }
+
+  .actions { display: flex; gap: 6px; margin-top: 8px; }
+  .a { flex: 1; text-align: center; padding: 8px 0 6px; border-radius: var(--radius); border: 1px solid var(--border); font-size: 15px; background: var(--background); }
+  .a span { display: block; font-size: 10px; color: var(--muted-foreground); margin-top: 1px; }
+  .a.on { border-color: var(--primary); }
+  .field { margin-top: 8px; display: flex; gap: 6px; }
+  .in { flex: 1; padding: 8px 11px; font-size: 12px; border-radius: 999px; }
+  .in.typing { color: var(--foreground); }
+  .go { width: 32px; height: 32px; border-radius: 50%; background: var(--primary); color: var(--primary-foreground); display: flex; align-items: center; justify-content: center; font-size: 15px; }
+
+  .kb { margin: 8px -12px -12px; padding: 6px 4px 12px; background: var(--secondary); display: flex; flex-direction: column; gap: 5px; }
+  .kr { display: flex; gap: 3px; justify-content: center; }
+  .kr b { width: 17px; height: 24px; border-radius: 4px; background: var(--card); display: block; }
+  .kr b.w { width: 110px; }
+
+  .dim { position: absolute; inset: 0; background: rgba(0,0,0,.35); }
+  .sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--card); border-radius: 20px 20px 0 0; padding: 14px 14px 18px; border-top: 1px solid var(--border); }
+  .sheet .h { font-size: 13px; font-weight: 600; margin-bottom: 10px; text-align: center; }
+  .opt { padding: 10px 12px; margin-bottom: 7px; font-size: 13px; display: flex; justify-content: space-between; }
+  .opt span { color: var(--muted-foreground); font-size: 11px; }
+
+  .list { flex: 1; display: flex; flex-direction: column; gap: 7px; overflow: hidden; }
+  .item { padding: 9px 11px; }
+  .item .t { font-size: 13px; }
+  .item .m { font-size: 10px; color: var(--muted-foreground); margin-top: 3px; display: flex; justify-content: space-between; }
+  .pill { font-size: 9px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); }
+</style>
+</head>
+<body>
+<div class="row">
+
+  <!-- 1: feed with field always visible -->
+  <div class="col">
+    <div class="phone">
+      <div class="status">9:41</div>
+      <div class="top"><div class="spacer"></div><div class="seg"><span class="on">Feed</span><span>All</span></div><div class="plus">+</div></div>
+      <div class="card bd r">
+        <div class="t">Learn about tea ceremony</div>
+        <div class="entries">
+          <div class="e"><i>2 Dec</i>Maybe the Urasenke school? Saw a video.</div>
+          <div class="e"><i>18 Dec</i>There's a tea house in Gamla stan.</div>
+        </div>
+        <div class="grow"></div>
+        <div class="meta">captured 12 Nov · seen 3×</div>
+      </div>
+      <div class="swipe">↑ swipe up for next</div>
+      <div class="actions">
+        <div class="a">☾<span>Snooze</span></div>
+        <div class="a">◆<span>Obsidian</span></div>
+      </div>
+      <div class="field"><div class="in bd muted">Add a thought…</div><div class="go">↑</div></div>
+    </div>
+    <div class="label">1a · Feed, field always there</div>
+    <div class="sub">One tap to start typing. Takes space from the blip.</div>
+  </div>
+
+  <!-- 2: feed with buttons only -->
+  <div class="col">
+    <div class="phone">
+      <div class="status">9:41</div>
+      <div class="top"><div class="spacer"></div><div class="seg"><span class="on">Feed</span><span>All</span></div><div class="plus">+</div></div>
+      <div class="card bd r">
+        <div class="t">Learn about tea ceremony</div>
+        <div class="entries">
+          <div class="e"><i>2 Dec</i>Maybe the Urasenke school? Saw a video.</div>
+          <div class="e"><i>18 Dec</i>There's a tea house in Gamla stan.</div>
+        </div>
+        <div class="grow"></div>
+        <div class="meta">captured 12 Nov · seen 3×</div>
+      </div>
+      <div class="swipe">↑ swipe up for next</div>
+      <div class="actions">
+        <div class="a">✎<span>Add</span></div>
+        <div class="a">☾<span>Snooze</span></div>
+        <div class="a">◆<span>Obsidian</span></div>
+      </div>
+    </div>
+    <div class="label">1b · Feed, buttons only</div>
+    <div class="sub">More room for the blip. Adding a thought is two taps.</div>
+  </div>
+
+  <!-- 3: typing an entry -->
+  <div class="col">
+    <div class="phone">
+      <div class="status">9:41</div>
+      <div class="top"><div class="spacer"></div><div class="seg"><span class="on">Feed</span><span>All</span></div><div class="plus">+</div></div>
+      <div class="card bd r">
+        <div class="t">Learn about tea ceremony</div>
+        <div class="entries">
+          <div class="e"><i>18 Dec</i>There's a tea house in Gamla stan.</div>
+        </div>
+        <div class="grow"></div>
+      </div>
+      <div class="field"><div class="in bd typing">Ask Kenji if he's been|</div><div class="go">↑</div></div>
+      <div class="kb">
+        <div class="kr"><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div>
+        <div class="kr"><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div>
+        <div class="kr"><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div>
+        <div class="kr"><b class="w"></b></div>
+      </div>
+    </div>
+    <div class="label">2 · Adding a thought</div>
+    <div class="sub">Same screen for 1a and 1b once you start typing. The blip stays visible above the keyboard.</div>
+  </div>
+
+  <!-- 4: snooze sheet -->
+  <div class="col">
+    <div class="phone">
+      <div class="status">9:41</div>
+      <div class="top"><div class="spacer"></div><div class="seg"><span class="on">Feed</span><span>All</span></div><div class="plus">+</div></div>
+      <div class="card bd r">
+        <div class="t">Learn about tea ceremony</div>
+        <div class="grow"></div>
+      </div>
+      <div class="actions">
+        <div class="a">✎<span>Add</span></div>
+        <div class="a on">☾<span>Snooze</span></div>
+        <div class="a">◆<span>Obsidian</span></div>
+      </div>
+      <div class="dim"></div>
+      <div class="sheet">
+        <div class="h">Snooze until…</div>
+        <div class="opt bd r">1 day<span>Wed 30 Dec</span></div>
+        <div class="opt bd r">1 week<span>Tue 5 Jan</span></div>
+        <div class="opt bd r">1 month<span>Fri 29 Jan</span></div>
+      </div>
+    </div>
+    <div class="label">3 · Snooze</div>
+    <div class="sub">Tap one and the next blip slides in. Showing the date makes "1 week" concrete.</div>
+  </div>
+
+  <!-- 5: new blip -->
+  <div class="col">
+    <div class="phone">
+      <div class="status">9:41</div>
+      <div class="top"><div class="muted" style="font-size:12px">Cancel</div><div style="font-size:13px;font-weight:600">New blip</div><div style="font-size:12px;color:var(--primary);font-weight:600">Save</div></div>
+      <div class="card bd r" style="flex:0 0 120px">
+        <div class="t typing">Mom wants to try a corn maze|</div>
+      </div>
+      <div class="grow"></div>
+      <div class="kb">
+        <div class="kr"><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div>
+        <div class="kr"><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div>
+        <div class="kr"><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div>
+        <div class="kr"><b class="w"></b></div>
+      </div>
+    </div>
+    <div class="label">4 · New blip (the + at the top)</div>
+    <div class="sub">Opens with the keyboard up. Kept apart from "add a thought" so the two never get mixed up.</div>
+  </div>
+
+  <!-- 6: all tab -->
+  <div class="col">
+    <div class="phone">
+      <div class="status">9:41</div>
+      <div class="top"><div class="spacer"></div><div class="seg"><span>Feed</span><span class="on">All</span></div><div class="plus">+</div></div>
+      <div class="list">
+        <div class="item bd r"><div class="t">Mom wants to try a corn maze</div><div class="m"><span>today</span></div></div>
+        <div class="item bd r"><div class="t">Hazy 70s photo aesthetic?</div><div class="m"><span>yesterday · 1 thought</span><span class="pill">☾ 5 Jan</span></div></div>
+        <div class="item bd r"><div class="t">Learn about tea ceremony</div><div class="m"><span>12 Nov · 2 thoughts</span></div></div>
+        <div class="item bd r"><div class="t">Read the Ribbonfarm archive?</div><div class="m"><span>3 Dec</span><span class="pill">◆ in Obsidian</span></div></div>
+        <div class="item bd r"><div class="t">Book: The Dawn of Everything</div><div class="m"><span>2 Nov</span></div></div>
+      </div>
+    </div>
+    <div class="label">5 · All</div>
+    <div class="sub">Newest first. Labels show which blips are snoozed and which went to Obsidian.</div>
+  </div>
+
+</div>
+</body>
+</html>

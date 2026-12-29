@@ -1,0 +1,97 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blips v2 feed</title>
+<style>
+  .row { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; padding: 8px 0; max-width: 500px; margin: 0 auto; row-gap: 28px; }
+  .col { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 220px; }
+  .label { font-size: 13px; font-weight: 600; text-align: center; }
+  .sub { font-size: 12px; color: var(--muted-foreground); text-align: center; line-height: 1.35; }
+  .phone {
+    width: 220px; height: 450px; border: 1px solid var(--border); border-radius: 30px;
+    background: var(--card); color: var(--card-foreground); padding: 12px; box-sizing: border-box;
+    display: flex; flex-direction: column; box-shadow: 0 6px 24px rgba(0,0,0,.08); position: relative; overflow: hidden;
+  }
+  .muted { color: var(--muted-foreground); }
+  .bd { border: 1px solid var(--border); background: var(--background); }
+  .r { border-radius: var(--radius); }
+  .status { font-size: 10px; color: var(--muted-foreground); padding: 0 8px 6px; }
+  .top { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 10px; }
+  .seg { display: flex; border: 1px solid var(--border); border-radius: 999px; padding: 2px; font-size: 12px; background: var(--background); }
+  .seg span { padding: 4px 12px; border-radius: 999px; color: var(--muted-foreground); }
+  .seg .on { background: var(--primary); color: var(--primary-foreground); }
+  .plus { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; font-size: 17px; }
+  .spacer { width: 28px; }
+
+  .card { flex: 1; padding: 14px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; position: relative; }
+  .card .t { font-size: 16px; line-height: 1.3; }
+  .entries { margin-top: 12px; display: flex; flex-direction: column; gap: 7px; }
+  .e { font-size: 12px; line-height: 1.35; padding-left: 9px; border-left: 2px solid var(--border); }
+  .e i { font-style: normal; color: var(--muted-foreground); font-size: 10px; display: block; }
+  .fade { position: absolute; left: 0; right: 0; bottom: 0; height: 46px; background: linear-gradient(transparent, var(--background)); }
+  .more { position: absolute; bottom: 6px; left: 0; right: 0; text-align: center; font-size: 10px; color: var(--muted-foreground); }
+
+  .actions { display: flex; gap: 6px; margin-top: 8px; align-items: stretch; }
+  .a { flex: 1; text-align: center; padding: 8px 0 6px; border-radius: var(--radius); border: 1px solid var(--border); font-size: 15px; background: var(--background); display: flex; flex-direction: column; justify-content: center; }
+  .a span { display: block; font-size: 10px; color: var(--muted-foreground); margin-top: 1px; }
+  .a.big { flex: 1.8; background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); font-size: 18px; }
+  .a.big span { color: var(--primary-foreground); opacity: .85; font-size: 11px; }
+  .next { margin-top: 6px; text-align: center; padding: 10px 0; border-radius: var(--radius); border: 1px solid var(--border); font-size: 13px; background: var(--background); }
+</style>
+</head>
+<body>
+<div class="row">
+
+  <div class="col">
+    <div class="phone">
+      <div class="status">9:41</div>
+      <div class="top"><div class="spacer"></div><div class="seg"><span class="on">Feed</span><span>All</span></div><div class="plus">+</div></div>
+      <div class="card bd r">
+        <div class="t">Learn about tea ceremony</div>
+        <div class="entries">
+          <div class="e"><i>2 Dec</i>Maybe the Urasenke school? Saw a video about how long the training takes.</div>
+          <div class="e"><i>18 Dec</i>There's a tea house in Gamla stan.</div>
+          <div class="e"><i>22 Dec</i>Ask Kenji if he's been. He mentioned something about it at lunch.</div>
+        </div>
+        <div class="fade"></div><div class="more">scroll for more</div>
+      </div>
+      <div class="actions">
+        <div class="a">◆<span>Obsidian</span></div>
+        <div class="a big">✎<span>Add</span></div>
+        <div class="a">☾<span>Snooze</span></div>
+      </div>
+      <div class="next">Next →</div>
+    </div>
+    <div class="label">A · Next as its own row</div>
+    <div class="sub">Your order kept exactly. Next sits lowest, where the thumb rests, since it's the most-pressed button.</div>
+  </div>
+
+  <div class="col">
+    <div class="phone">
+      <div class="status">9:41</div>
+      <div class="top"><div class="spacer"></div><div class="seg"><span class="on">Feed</span><span>All</span></div><div class="plus">+</div></div>
+      <div class="card bd r">
+        <div class="t">Learn about tea ceremony</div>
+        <div class="entries">
+          <div class="e"><i>2 Dec</i>Maybe the Urasenke school? Saw a video about how long the training takes.</div>
+          <div class="e"><i>18 Dec</i>There's a tea house in Gamla stan.</div>
+          <div class="e"><i>22 Dec</i>Ask Kenji if he's been. He mentioned something about it at lunch.</div>
+        </div>
+        <div class="fade"></div><div class="more">scroll for more</div>
+      </div>
+      <div class="actions">
+        <div class="a">◆<span>Obsidian</span></div>
+        <div class="a big">✎<span>Add</span></div>
+        <div class="a">☾<span>Snooze</span></div>
+        <div class="a">→<span>Next</span></div>
+      </div>
+    </div>
+    <div class="label">B · Next in the same row</div>
+    <div class="sub">One row, more room for the blip. Snooze is no longer at the far right, and the buttons get narrow.</div>
+  </div>
+
+</div>
+</body>
+</html>

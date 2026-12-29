@@ -1,0 +1,111 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blips v3 feed</title>
+<style>
+  .row { display: flex; gap: 24px; flex-wrap: wrap; justify-content: center; padding: 8px 0; max-width: 560px; margin: 0 auto; row-gap: 28px; }
+  .col { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 250px; }
+  .label { font-size: 13px; font-weight: 600; text-align: center; }
+  .sub { font-size: 12px; color: var(--muted-foreground); text-align: center; line-height: 1.35; }
+  .phone {
+    width: 250px; height: 520px; border: 1px solid var(--border); border-radius: 36px;
+    background: var(--secondary); color: var(--foreground); padding: 14px; box-sizing: border-box;
+    display: flex; flex-direction: column; box-shadow: 0 6px 24px rgba(0,0,0,.08); position: relative; overflow: hidden;
+  }
+  .status { font-size: 10px; color: var(--muted-foreground); padding: 0 10px 8px; }
+  .top { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 12px; }
+  .seg { display: flex; border-radius: 999px; padding: 3px; font-size: 12px; background: var(--card); box-shadow: 0 1px 4px rgba(0,0,0,.06); }
+  .seg span { padding: 4px 13px; border-radius: 999px; color: var(--muted-foreground); }
+  .seg .on { background: var(--foreground); color: var(--background); }
+  .plus { width: 30px; height: 30px; border-radius: 50%; background: var(--card); box-shadow: 0 1px 4px rgba(0,0,0,.08);
+          display: flex; align-items: center; justify-content: center; }
+  .spacer { width: 30px; }
+
+  .card { flex: 1; min-height: 0; background: var(--card); border-radius: 22px; padding: 18px 18px 14px;
+          box-shadow: 0 4px 18px rgba(0,0,0,.07); position: relative; overflow: hidden; display: flex; flex-direction: column; }
+  .card .t { font-size: 19px; font-weight: 650; line-height: 1.25; letter-spacing: -.01em; }
+  .entries { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .e { font-size: 12.5px; line-height: 1.4; }
+  .e i { font-style: normal; color: var(--muted-foreground); font-size: 10px; display: block; margin-bottom: 1px; }
+  .grow { flex: 1; }
+  .meta { font-size: 10px; color: var(--muted-foreground); margin-top: 10px; }
+  .scrollbar { position: absolute; right: 6px; top: 24px; width: 3px; height: 46px; border-radius: 3px; background: var(--border); }
+
+  .actions { display: flex; justify-content: space-between; align-items: flex-start; padding: 22px 8px 0; }
+  .act { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 64px; }
+  .circ { width: 46px; height: 46px; border-radius: 50%; background: var(--card); box-shadow: 0 3px 12px rgba(0,0,0,.10);
+          display: flex; align-items: center; justify-content: center; color: var(--foreground); }
+  .circ.big { width: 66px; height: 66px; background: var(--primary); color: var(--primary-foreground);
+              box-shadow: 0 6px 18px color-mix(in srgb, var(--primary) 40%, transparent); margin-top: -10px; }
+  .actions .act:not(:nth-child(2)) { margin-top: 10px; }
+  .act span { font-size: 11px; color: var(--muted-foreground); }
+  .next { margin: 14px 4px 2px; height: 40px; border-radius: 999px; background: var(--card); box-shadow: 0 2px 8px rgba(0,0,0,.06);
+          display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; font-weight: 600; }
+
+  .dim { position: absolute; inset: 0; background: rgba(0,0,0,.3); }
+  .sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--card); border-radius: 26px 26px 0 0; padding: 10px 16px 20px; }
+  .grab { width: 36px; height: 4px; border-radius: 4px; background: var(--border); margin: 0 auto 12px; }
+  .sheet .h { font-size: 14px; font-weight: 650; margin-bottom: 12px; text-align: center; }
+  .opt { padding: 12px 14px; margin-bottom: 8px; font-size: 13px; display: flex; justify-content: space-between;
+         background: var(--secondary); border-radius: 14px; }
+  .opt span { color: var(--muted-foreground); font-size: 12px; }
+  .sep { height: 1px; background: var(--border); margin: 4px 4px 12px; }
+  .opt.arch { background: transparent; border: 1px solid var(--border); margin-bottom: 0; }
+  .opt.arch .ai { display: flex; align-items: center; gap: 8px; color: var(--foreground); font-size: 13px; }
+  svg { display: block; }
+</style>
+</head>
+<body>
+<div class="row">
+
+  <div class="col">
+    <div class="phone">
+      <div class="status">9:41</div>
+      <div class="top"><div class="spacer"></div><div class="seg"><span class="on">Feed</span><span>All</span></div>
+        <div class="plus"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></div></div>
+      <div class="card">
+        <div class="t">Learn about tea ceremony</div>
+        <div class="entries">
+          <div class="e"><i>2 Dec</i>Maybe the Urasenke school? Saw a video about how long the training takes.</div>
+          <div class="e"><i>18 Dec</i>There's a tea house in Gamla stan.</div>        </div>
+        <div class="grow"></div>
+        <div class="meta">captured 12 Nov · seen 3×</div>
+        <div class="scrollbar"></div>
+      </div>
+      <div class="actions">
+        <div class="act"><div class="circ"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></div><span>Obsidian</span></div>
+        <div class="act"><div class="circ big"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></div><span>Add entry</span></div>
+        <div class="act"><div class="circ"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></div><span>Snooze</span></div>
+      </div>
+      <div class="next">Next <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></div>
+    </div>
+    <div class="label">Feed</div>
+    <div class="sub">Floating round buttons, a larger Add in the middle, and Next as a wide pill underneath.</div>
+  </div>
+
+  <div class="col">
+    <div class="phone">
+      <div class="status">9:41</div>
+      <div class="top"><div class="spacer"></div><div class="seg"><span class="on">Feed</span><span>All</span></div><div class="plus"></div></div>
+      <div class="card"><div class="t">Learn about tea ceremony</div></div>
+      <div class="actions" style="height:96px"></div>
+      <div class="dim"></div>
+      <div class="sheet">
+        <div class="grab"></div>
+        <div class="h">Snooze until…</div>
+        <div class="opt">1 day<span>Wed 30 Dec</span></div>
+        <div class="opt">1 week<span>Tue 5 Jan</span></div>
+        <div class="opt">1 month<span>Fri 29 Jan</span></div>
+        <div class="sep"></div>
+        <div class="opt arch"><span class="ai"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/></svg>Archive</span><span>won't come back</span></div>
+      </div>
+    </div>
+    <div class="label">Snooze sheet</div>
+    <div class="sub">Same sheet as before, restyled to match.</div>
+  </div>
+
+</div>
+</body>
+</html>
