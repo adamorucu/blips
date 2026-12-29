@@ -1,21 +1,23 @@
 # Blips
 
-A phone-only PWA for capturing small moments of interest ("blips") and browsing them in a feed that brings them back later. Based on Taylor Rogalski and Andy Matuschak's "Working with blips" (August 2025). Data lives in IndexedDB on the phone. The app is hosted as static files on GitHub Pages from a public repo.
+A phone-only PWA for capturing small moments of interest ("blips") and browsing them in a feed that brings them back later. Based on Taylor Rogalski and Andy Matuschak's "Working with blips" (August 2025). Today data lives in IndexedDB on the phone and the app is hosted as static files on GitHub Pages from a public repo. `PLAN-server.md` moves it to a Node server on the Pi, with IndexedDB kept as an offline copy.
 
 Vault note: `~/Documents/vault/projects/active/Blips.md`
 
 ## How we work
-- Build in the steps in `PLAN.md`, one at a time. Each step must work on the phone before the next starts.
+- Build in the steps in `PLAN.md` (done, steps 0 to 4) and then `PLAN-server.md` (steps 5 onwards), one at a time. Each step must work before the next starts.
+- The Mac is a work laptop: no Tailscale, and the phone can't reach it. The server is developed on the Mac at `localhost` and runs on the Pi.
 - Never push or create the GitHub repo without Adam asking in that session.
 
 ## Code
 - Plain JavaScript, no build step, no npm dependencies in the app. Every `.js` file starts with `// @ts-check` and uses JSDoc types. The `Blip` typedef lives in `app.js`.
 - Type check after edits: `npx -y -p typescript tsc -p jsconfig.json`. It catches typos and wrong types, not wrong behaviour, so also run the app.
 - Run locally: `python3 -m http.server 8000` in the repo, then open `http://localhost:8000`. The service worker only works on `localhost` or HTTPS, so the phone has to use the GitHub Pages URL, not the Mac's LAN address.
+- Run the server: `cd server && npm install && npm start`, then open `http://localhost:8787`. `BLIPS_PORT` and `BLIPS_DB` override the port and the database file (default `~/.blips/blips.db`, outside the repo). The server only serves the files listed in `APP_FILES` in `server/index.js`, so add new app files there too. Type check it with `npm run check` in `server/`. The server can use npm packages; the app can't.
 - When any cached file changes, bump the cache version in `sw.js`. Otherwise the phone keeps serving the old files.
 
 ## Data rules
-- Every blip has a stable UUID (`crypto.randomUUID()`), an `updatedAt` timestamp, and is never hard-deleted. Use `archivedAt` and `sentToObsidianAt` instead. This keeps sync to the Pi possible later without migrating data.
+- Every blip has a stable UUID (`crypto.randomUUID()`), an `updatedAt` timestamp, and is never hard-deleted. Use `deletedAt`, `archivedAt` and `sentToObsidianAt` instead. Sync depends on this: a hard-deleted blip would come back from another device.
 
 ## Folders
 - `mockup/` holds static design mockups. They are not the app. `mockup/v3-feed.html` is the chosen look.
