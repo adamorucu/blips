@@ -5,7 +5,7 @@
 //   BLIPS_DB    SQLite file, kept outside the repo (default ~/.blips/blips.db)
 //   BLIPS_VAULT Obsidian vault whose notes/ are indexed for related items, read only (default ~/Documents/vault)
 //   BLIPS_SCAN_MS  how often the vault is scanned again, in ms (default 600000, 10 minutes)
-// Embedding settings are in embeddings.js.
+// Embedding settings are in embeddings.js, Claude settings in chat.js.
 
 import { mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -15,7 +15,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
-import { parseBlip, parseLink, setup, sync } from './blips.js';
+import { parseBlip, parseChat, parseLink, setup, sync } from './blips.js';
+import { ChatError, createChat, parseChatRequest } from './chat.js';
 import { createCopies } from './copies.js';
 import { createEmbedder } from './embeddings.js';
 import { createIndex } from './related.js';
@@ -34,6 +35,7 @@ const copies = createCopies(db);
 copies.resume();
 const index = createIndex(db, copies, createEmbedder(), { vault: VAULT, scanMs: SCAN_MS });
 index.start();
+const chat = createChat();
 
 // Only these files are served, so the repo's other files (.git, plans, server/) stay private.
 /** @type {Record<string, string>} */
@@ -54,8 +56,8 @@ app.get('/api/health', (c) => {
   return c.json({ ok: row.ok === 1 });
 });
 
-// The app sends its pending blips and links and gets back everything changed after `since`. See blips.js.
-// `links` is optional, so an app from before step 7 still syncs.
+// The app sends its pending blips, links and chats and gets back everything changed after `since`. See blips.js.
+// `links` and `chats` are optional, so an app from before step 7 or step 9 still syncs.
 app.post('/api/sync', async (c) => {
   /** @type {unknown} */
   let body;
@@ -82,8 +84,15 @@ app.post('/api/sync', async (c) => {
     if (!link) return c.json({ error: 'broken link', link: raw }, 400);
     links.push(link);
   }
+  if (b.chats !== undefined && !Array.isArray(b.chats)) return c.json({ error: 'expected chats to be a list' }, 400);
+  const chats = [];
+  for (const raw of /** @type {unknown[]} */ (b.chats ?? [])) {
+    const one = parseChat(raw);
+    if (!one) return c.json({ error: 'broken chat', chat: raw }, 400);
+    chats.push(one);
+  }
   const serverId = typeof b.serverId === 'string' ? b.serverId : null;
-  const result = sync(db, { serverId, since, blips, links });
+  const result = sync(db, { serverId, since, blips, links, chats });
   copies.noteLinks(blips);
   // Embedding happens later in the background, so it can't slow or fail the sync.
   try {
@@ -137,6 +146,69 @@ app.get('/api/search', async (c) => {
   } catch (err) {
     return c.json({ ready: false, items: [], error: err instanceof Error ? err.message : String(err) }, 502);
   }
+});
+
+// Claude's reply to a chat about a blip (step 9). The app sends the blip, its links and the messages;
+// nothing is stored here. The reply is newline-separated JSON: `{"text": "..."}` pieces, then
+// `{"done": true}`, or `{"error": "..."}` if it fails partway. A failure before the first piece is a
+// plain JSON error with a status instead. Closing the request stops the request to Claude.
+app.post('/api/chat', async (c) => {
+  if (!chat.ready) return c.json({ error: 'Chat is not set up on the server.' }, 503);
+  /** @type {unknown} */
+  let body;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: 'not JSON' }, 400);
+  }
+  const req = parseChatRequest(body);
+  if (typeof req === 'string') return c.json({ error: req }, 400);
+  const copyTitle = copies.statuses()[req.blip.id]?.title ?? null;
+  const ctrl = new AbortController();
+  const signal = c.req.raw.signal;
+  if (signal.aborted) ctrl.abort();
+  signal.addEventListener('abort', () => ctrl.abort(), { once: true });
+  const pieces = chat.reply(req, copyTitle, ctrl.signal);
+  /** @param {unknown} err */
+  const message = (err) => (err instanceof ChatError ? err.message : 'Chat failed on the server.');
+  // Waits for the first piece, so a failure before it is a status the app can read before streaming.
+  let first;
+  try {
+    first = await pieces.next();
+  } catch (err) {
+    if (!(err instanceof ChatError)) console.error('chat: failed', err instanceof Error ? err.name : 'error');
+    return c.json({ error: message(err) }, 502);
+  }
+  const enc = new TextEncoder();
+  /** @param {unknown} v */
+  const line = (v) => enc.encode(`${JSON.stringify(v)}\n`);
+  const stream = new ReadableStream({
+    async start(out) {
+      try {
+        if (!first.done) {
+          out.enqueue(line({ text: first.value }));
+          for await (const text of pieces) out.enqueue(line({ text }));
+        }
+        out.enqueue(line({ done: true }));
+        out.close();
+      } catch (err) {
+        // After a cancel the stream takes nothing more, so these fail quietly.
+        try {
+          out.enqueue(line({ error: message(err) }));
+          out.close();
+        } catch {}
+      }
+    },
+    // The app went away: stop asking Claude.
+    cancel() {
+      ctrl.abort();
+    },
+  });
+  return c.body(stream, 200, {
+    'Content-Type': 'application/x-ndjson; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
 });
 
 // Counts, model and the last scan and error, for checking the index.

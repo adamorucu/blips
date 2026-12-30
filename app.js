@@ -52,6 +52,30 @@ import { hostOf, isUrl, normaliseUrl } from './links.js';
  */
 
 /**
+ * One message in a chat. `at` orders the messages and, with role and text, tells them apart in a merge.
+ * @typedef {Object} ChatMessage
+ * @property {'user' | 'assistant'} role
+ * @property {string} text
+ * @property {number} at
+ */
+
+/**
+ * A chat with Claude about a blip (step 9a). Its own record, synced like links. Never hard-deleted.
+ * Start over sets `clearedAt` instead of only emptying `messages`: a merge drops every message at or
+ * before it, so a device that still has the old messages can't bring them back. Same shape as in server/blips.js.
+ * @typedef {Object} BlipChat
+ * @property {string} id  crypto.randomUUID()
+ * @property {string} blipId
+ * @property {string} title  the first message, shortened, until renamed
+ * @property {ChatMessage[]} messages  oldest first
+ * @property {string | null} appId  the app made in this chat (step 9b)
+ * @property {number | null} clearedAt  the last Start over
+ * @property {number} createdAt
+ * @property {number} updatedAt
+ * @property {number | null} deletedAt
+ */
+
+/**
  * One box in the Related row, from GET /api/related/:id.
  * @typedef {{ kind: 'blip' | 'note', key: string, title: string }} RelatedItem
  */
@@ -81,10 +105,14 @@ const META = 'meta';
 const LINKS = 'links';
 /** Links changed here and not yet confirmed by the server: `{ id, updatedAt }`, like PENDING for blips. */
 const LINK_PENDING = 'linkPending';
+/** BlipChat records, by id. */
+const CHATS = 'chats';
+/** Chats changed here and not yet confirmed by the server, like PENDING for blips. */
+const CHAT_PENDING = 'chatPending';
 
 /** @type {Promise<IDBDatabase>} */
 const dbPromise = new Promise((resolve, reject) => {
-  const req = indexedDB.open(DB_NAME, 3);
+  const req = indexedDB.open(DB_NAME, 4);
   req.onupgradeneeded = (event) => {
     const db = req.result;
     if (event.oldVersion < 1) db.createObjectStore(STORE, { keyPath: 'id' });
@@ -95,6 +123,10 @@ const dbPromise = new Promise((resolve, reject) => {
     if (event.oldVersion < 3) {
       db.createObjectStore(LINKS, { keyPath: 'id' });
       db.createObjectStore(LINK_PENDING, { keyPath: 'id' });
+    }
+    if (event.oldVersion < 4) {
+      db.createObjectStore(CHATS, { keyPath: 'id' });
+      db.createObjectStore(CHAT_PENDING, { keyPath: 'id' });
     }
   };
   // Another tab still has the old version open. The upgrade finishes once that tab closes.
@@ -187,6 +219,38 @@ async function saveLinks(list) {
   requestSync();
 }
 
+/** @returns {Promise<BlipChat[]>} */
+async function loadChats() {
+  const db = await dbPromise;
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(CHATS).objectStore(CHATS).getAll();
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+/**
+ * Every local change to a chat goes through here, so it is marked pending and sync sends it.
+ * @param {BlipChat[]} list
+ * @returns {Promise<void>}
+ */
+async function saveChats(list) {
+  const db = await dbPromise;
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction([CHATS, CHAT_PENDING], 'readwrite');
+    const store = tx.objectStore(CHATS);
+    const pending = tx.objectStore(CHAT_PENDING);
+    for (const c of list) {
+      store.put(c);
+      pending.put({ id: c.id, updatedAt: c.updatedAt });
+    }
+    tx.oncomplete = () => resolve(undefined);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+  requestSync();
+}
+
 // ---------- State ----------
 
 /** @type {Blip[]} */
@@ -207,6 +271,8 @@ let pendingDelete = null;
 let copies = new Map();
 /** Every link record, deleted ones included, so sync can carry the unlink. @type {BlipLink[]} */
 let blipLinks = [];
+/** Every chat record, deleted ones included, so sync can carry the delete. @type {BlipChat[]} */
+let blipChats = [];
 /**
  * Related boxes by blip id, for this session. A failed or not-ready fetch is kept as empty with a time,
  * so it is tried again later rather than on every redraw.
@@ -519,6 +585,18 @@ const ui = {
   addEntry: el('add-entry', HTMLButtonElement),
   composer: el('composer', HTMLDivElement),
   entryText: el('entry-text', HTMLTextAreaElement),
+  entryChat: el('entry-chat', HTMLButtonElement),
+  chat: el('chat', HTMLDivElement),
+  chatDim: el('chat-dim', HTMLDivElement),
+  chatHead: el('chat-head', HTMLDivElement),
+  chatClose: el('chat-close', HTMLButtonElement),
+  chatChips: el('chat-chips', HTMLDivElement),
+  chatMore: el('chat-more', HTMLButtonElement),
+  chatMenu: el('chat-menu', HTMLDivElement),
+  chatPane: el('chat-pane', HTMLDivElement),
+  chatMsgs: el('chat-msgs', HTMLDivElement),
+  chatText: el('chat-text', HTMLTextAreaElement),
+  chatSend: el('chat-send', HTMLButtonElement),
   entrySave: el('entry-save', HTMLButtonElement),
   next: el('next', HTMLButtonElement),
   snooze: el('snooze', HTMLButtonElement),
@@ -538,7 +616,9 @@ const ui = {
   search: el('search', HTMLInputElement),
   searchClear: el('search-clear', HTMLButtonElement),
   dlg: el('dlg', HTMLDivElement),
+  dlgTitle: el('dlg-title', HTMLDivElement),
   dlgText: el('dlg-text', HTMLParagraphElement),
+  dlgInput: el('dlg-input', HTMLInputElement),
   dlgDelete: el('dlg-delete', HTMLButtonElement),
   dlgCancel: el('dlg-cancel', HTMLButtonElement),
   newText: el('new-text', HTMLTextAreaElement),
@@ -926,6 +1006,7 @@ function openComposer() {
   if (draft.id !== blip.id) draft = { id: blip.id, text: '' };
   whyFor = null;
   ui.whyCtx.hidden = true;
+  ui.entryChat.hidden = false;
   ui.controls.hidden = true;
   ui.composer.hidden = false;
   document.body.classList.add('typing');
@@ -945,6 +1026,7 @@ function openWhy(linkId) {
   title.textContent = linkTitle(link);
   ui.whyCtx.replaceChildren('Why link ', title, '?');
   ui.whyCtx.hidden = false;
+  ui.entryChat.hidden = true;
   ui.controls.hidden = true;
   ui.composer.hidden = false;
   document.body.classList.add('typing');
@@ -1001,6 +1083,618 @@ async function saveEntry() {
   renderFeed();
   ui.card.scrollTop = ui.card.scrollHeight;
 }
+
+// ---------- Chat with Claude (step 9a) ----------
+// The app owns the chat records: it saves the user's message, streams the reply from the server into
+// the sheet, then saves the reply as a message. The server stores nothing but what sync brings it.
+
+/** The server stops at 3 minutes; this covers a server that can't be reached or stops answering. */
+const CHAT_TIMEOUT_MS = 200000;
+const CHAT_TITLE_CHARS = 40;
+
+/**
+ * The open sheet: the blip, and the chat showing, or null for a new chat that isn't saved yet.
+ * @type {{ blipId: string, chatId: string | null } | null}
+ */
+let chatOpen = null;
+/**
+ * Replies being written, or that failed, by chat id. Kept for this session only: after a reload a
+ * chat whose last message is the user's shows Retry without the reason.
+ * @type {Map<string, { text: string, error: string | null, ctrl: AbortController | null }>}
+ */
+const replies = new Map();
+
+/** A blip's chats that aren't deleted, newest first. @param {string} blipId */
+function liveChats(blipId) {
+  return blipChats.filter((c) => c.blipId === blipId && !c.deletedAt).sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/** The chat last written to, which the chat button continues. @param {string} blipId */
+function lastChat(blipId) {
+  return liveChats(blipId).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+}
+
+/** A new chat is named after its first message: one line, cut at a word. @param {string} text */
+function chatTitleFrom(text) {
+  const line = text.replace(/\s+/g, ' ').trim();
+  if (line.length <= CHAT_TITLE_CHARS) return line;
+  const cut = line.slice(0, CHAT_TITLE_CHARS);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > 15 ? cut.slice(0, space) : cut).replace(/[\s,.;:]+$/, '')}\u2026`;
+}
+
+/**
+ * A time for the next message: after the last one and after Start over, even if the clock went back
+ * or the same millisecond repeats, so the merge keeps it and keeps the order.
+ * @param {BlipChat} chat
+ */
+function nextAt(chat) {
+  const last = chat.messages[chat.messages.length - 1]?.at ?? 0;
+  return Math.max(Date.now(), last + 1, (chat.clearedAt ?? 0) + 1);
+}
+
+/**
+ * Saves a changed or new chat and updates the in-memory list.
+ * @param {BlipChat} chat
+ * @returns {Promise<boolean>}  false when the save failed
+ */
+async function putChat(chat) {
+  try {
+    await saveChats([chat]);
+  } catch (err) {
+    alert(`Could not save: ${err}`);
+    return false;
+  }
+  blipChats = blipChats.some((c) => c.id === chat.id) ? blipChats.map((c) => (c.id === chat.id ? chat : c)) : [...blipChats, chat];
+  return true;
+}
+
+/** The chat showing in the sheet, if it is saved and not deleted. */
+function shownChat() {
+  const id = chatOpen?.chatId;
+  return id ? blipChats.find((c) => c.id === id && !c.deletedAt) : undefined;
+}
+
+/**
+ * Opens the sheet over the card.
+ * @param {string} blipId
+ * @param {string | null} chatId  null for a new chat
+ * @param {{ focus?: boolean }} [opts]  focus: put the cursor in the message field (inside a tap, for iOS)
+ */
+function openChat(blipId, chatId, { focus = false } = {}) {
+  chatOpen = { blipId, chatId };
+  hideUndo();
+  closeChatMenu();
+  ui.card.scrollTop = 0;
+  ui.chat.style.transform = '';
+  ui.chatDim.hidden = false;
+  ui.chat.hidden = false;
+  placeChat();
+  renderChat();
+  if (focus) ui.chatText.focus();
+}
+
+function closeChat() {
+  if (ui.chat.hidden) return;
+  closeChatMenu();
+  ui.chatText.blur();
+  ui.chat.hidden = true;
+  ui.chatDim.hidden = true;
+  chatOpen = null;
+}
+
+/** The sheet starts just under the blip's title, and always leaves itself most of the height. */
+function placeChat() {
+  if (ui.chat.hidden) return;
+  const app = ui.chat.offsetParent?.getBoundingClientRect();
+  if (!app) return;
+  const title = ui.cardText.getBoundingClientRect().bottom - app.top + 14;
+  ui.chat.style.top = `${Math.round(Math.min(Math.max(title, 96), app.height * 0.4))}px`;
+}
+
+function sizeChatText() {
+  ui.chatText.style.height = 'auto';
+  ui.chatText.style.height = `${Math.min(ui.chatText.scrollHeight, 132)}px`;
+  const busy = !!chatOpen?.chatId && !!replies.get(chatOpen.chatId)?.ctrl;
+  ui.chatSend.disabled = ui.chatText.value.trim() === '' || busy;
+}
+
+function renderChat() {
+  if (!chatOpen) return;
+  // Deleted on another device while open: show a new chat instead.
+  if (chatOpen.chatId && !shownChat()) chatOpen.chatId = null;
+  renderChatChips();
+  renderChatMessages();
+  sizeChatText();
+}
+
+/** A chip per chat, newest first, then "+ New". The "…" chip works on the chat showing. */
+function renderChatChips() {
+  if (!chatOpen) return;
+  const left = ui.chatChips.scrollLeft;
+  const open = chatOpen;
+  /** @param {string} label @param {string} id  a chat id, or '' for New @param {boolean} on */
+  const chip = (label, id, on) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = id ? (on ? 'chip on' : 'chip') : on ? 'chip dash on' : 'chip dash';
+    b.dataset.chat = id;
+    b.textContent = label;
+    b.setAttribute('aria-pressed', String(on));
+    return b;
+  };
+  ui.chatChips.replaceChildren(
+    ...liveChats(open.blipId).map((c) => chip(c.title || 'Chat', c.id, c.id === open.chatId)),
+    chip('+ New', '', open.chatId === null),
+  );
+  ui.chatChips.scrollLeft = left;
+  ui.chatMore.disabled = !open.chatId;
+}
+
+/** Whether the messages are scrolled to (or close to) the bottom, so new text should keep them there. */
+function chatAtBottom() {
+  const p = ui.chatPane;
+  return p.scrollHeight - p.scrollTop - p.clientHeight < 40;
+}
+
+function renderChatMessages() {
+  if (!chatOpen) return;
+  const stick = chatAtBottom();
+  const chat = shownChat();
+  /** @type {HTMLElement[]} */
+  const nodes = [];
+  for (const m of chat?.messages ?? []) {
+    if (m.role === 'user') {
+      const b = document.createElement('div');
+      b.className = 'bub';
+      b.textContent = m.text;
+      nodes.push(b);
+    } else nodes.push(claudeMessage(m.text));
+  }
+  const reply = chat ? replies.get(chat.id) : undefined;
+  const lastIsUser = chat?.messages[chat.messages.length - 1]?.role === 'user';
+  if (reply?.ctrl) {
+    // Waiting for the first text, then the text so far.
+    if (reply.text) nodes.push(claudeMessage(reply.text));
+    else {
+      const wait = claudeMessage('');
+      const dots = document.createElement('div');
+      dots.className = 'wait';
+      dots.setAttribute('aria-label', 'Claude is writing');
+      dots.append(document.createElement('span'), document.createElement('span'), document.createElement('span'));
+      wait.append(dots);
+      nodes.push(wait);
+    }
+  } else if (chat && lastIsUser) {
+    // The reply failed, or never came (the app was closed while it was being written).
+    const err = document.createElement('div');
+    err.className = 'cerr';
+    err.setAttribute('role', 'status');
+    err.append(reply?.error ?? 'No reply.');
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.dataset.retry = chat.id;
+    retry.textContent = 'Retry';
+    err.append(retry);
+    nodes.push(err);
+  }
+  if (nodes.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'cempty';
+    empty.textContent = 'Ask Claude about this blip.';
+    nodes.push(empty);
+  }
+  ui.chatMsgs.replaceChildren(...nodes);
+  if (stick) ui.chatPane.scrollTop = ui.chatPane.scrollHeight;
+}
+
+/** "Claude" and the reply, with light Markdown. @param {string} text */
+function claudeMessage(text) {
+  const box = document.createElement('div');
+  box.className = 'cl';
+  const label = document.createElement('i');
+  label.textContent = 'Claude';
+  box.append(label, ...markdown(text));
+  return box;
+}
+
+/**
+ * Light Markdown as DOM nodes: paragraphs, bullet and numbered lists, code blocks, and inline bold,
+ * italics and code. Headings show as bold paragraphs. Text only ever goes in through text nodes,
+ * so nothing the model writes can become HTML.
+ * @param {string} text
+ * @returns {HTMLElement[]}
+ */
+function markdown(text) {
+  const lines = text.replace(/\r/g, '').split('\n');
+  const bullet = /^\s*[-*\u2022]\s+/;
+  const numbered = /^\s*\d+[.)]\s+/;
+  const fence = /^\s*```/;
+  const heading = /^\s*#{1,6}\s+/;
+  /** @type {HTMLElement[]} */
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) {
+      i++;
+    } else if (fence.test(line)) {
+      const code = [];
+      i++;
+      while (i < lines.length && !fence.test(lines[i])) code.push(lines[i++]);
+      i++;
+      const pre = document.createElement('pre');
+      const c = document.createElement('code');
+      c.textContent = code.join('\n');
+      pre.append(c);
+      out.push(pre);
+    } else if (bullet.test(line) || numbered.test(line)) {
+      const list = document.createElement(numbered.test(line) ? 'ol' : 'ul');
+      while (i < lines.length && lines[i].trim()) {
+        const l = lines[i];
+        const mark = bullet.exec(l) ?? numbered.exec(l);
+        if (mark) {
+          const li = document.createElement('li');
+          li.append(...inline(l.slice(mark[0].length)));
+          list.append(li);
+        } else if (/^\s/.test(l) && list.lastElementChild) {
+          // An indented line carries on the item above.
+          list.lastElementChild.append(document.createElement('br'), ...inline(l.trim()));
+        } else break;
+        i++;
+      }
+      out.push(list);
+    } else if (heading.test(line)) {
+      const p = document.createElement('p');
+      const b = document.createElement('b');
+      b.append(...inline(line.replace(heading, '')));
+      p.append(b);
+      out.push(p);
+      i++;
+    } else {
+      const p = document.createElement('p');
+      let first = true;
+      while (i < lines.length && lines[i].trim() && !fence.test(lines[i]) && !bullet.test(lines[i]) && !numbered.test(lines[i]) && !heading.test(lines[i])) {
+        if (!first) p.append(document.createElement('br'));
+        p.append(...inline(lines[i]));
+        first = false;
+        i++;
+      }
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+/** `code`, **bold** and *italics* within a line. @param {string} text @returns {(Node | string)[]} */
+function inline(text) {
+  /** @type {(Node | string)[]} */
+  const out = [];
+  const re = /`([^`]+)`|\*\*(.+?)\*\*|__(.+?)__|\*([^*\s](?:[^*]*[^*\s])?)\*/g;
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    const at = m.index ?? 0;
+    if (at > last) out.push(text.slice(last, at));
+    const node = document.createElement(m[1] !== undefined ? 'code' : m[4] !== undefined ? 'em' : 'b');
+    node.textContent = m[1] ?? m[2] ?? m[3] ?? m[4] ?? '';
+    out.push(node);
+    last = at + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+/** Redraws the messages at most once a frame while a reply streams in. */
+let chatFrame = 0;
+function scheduleChatRender() {
+  if (chatFrame) return;
+  chatFrame = requestAnimationFrame(() => {
+    chatFrame = 0;
+    renderChatMessages();
+  });
+}
+
+/**
+ * Adds the user's message to the chat showing (a new chat if none), saves it, and asks Claude.
+ * @param {string} text
+ * @returns {Promise<boolean>}  false when the message couldn't be saved
+ */
+async function sendChat(text) {
+  const open = chatOpen;
+  const msg = text.trim();
+  if (!open || !msg) return false;
+  const now = Date.now();
+  const chat = shownChat() ?? {
+    id: crypto.randomUUID(),
+    blipId: open.blipId,
+    title: chatTitleFrom(msg),
+    messages: [],
+    appId: null,
+    clearedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+  };
+  if (replies.get(chat.id)?.ctrl) return false;
+  const at = nextAt(chat);
+  /** @type {BlipChat} */
+  const updated = { ...chat, messages: [...chat.messages, { role: 'user', text: msg, at }], updatedAt: at };
+  if (!(await putChat(updated))) return false;
+  if (chatOpen === open) open.chatId = updated.id;
+  askClaude(updated.id);
+  return true;
+}
+
+/**
+ * The server's error text, or a short reason for a failure without one.
+ * @param {Response} res
+ */
+async function chatErrorOf(res) {
+  // GitHub Pages and old servers have no /api/chat.
+  if (res.status === 404 || res.status === 405) return 'Chat needs the Blips server.';
+  try {
+    const body = /** @type {{ error?: unknown }} */ (await res.json());
+    if (typeof body.error === 'string' && body.error) return body.error;
+  } catch {}
+  return `The server answered HTTP ${res.status}.`;
+}
+
+/**
+ * Streams Claude's reply to the chat's messages into the sheet, then saves it as a message.
+ * On failure the user's message stays, and the sheet shows the reason with Retry.
+ * @param {string} chatId
+ */
+async function askClaude(chatId) {
+  const chat = blipChats.find((c) => c.id === chatId && !c.deletedAt);
+  const blip = chat && blips.find((b) => b.id === chat.blipId);
+  if (!chat || !blip || replies.get(chatId)?.ctrl) return;
+  const ctrl = new AbortController();
+  const reply = { text: '', error: /** @type {string | null} */ (null), ctrl: /** @type {AbortController | null} */ (ctrl) };
+  replies.set(chatId, reply);
+  renderChat();
+  const timer = setTimeout(() => ctrl.abort(), CHAT_TIMEOUT_MS);
+  try {
+    let res;
+    try {
+      res = await fetch('./api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          blip,
+          links: liveLinks(blip.id).map((l) => ({ title: linkTitle(l), toKind: l.toKind, why: l.why })),
+          messages: chat.messages.map((m) => ({ role: m.role, text: m.text })),
+        }),
+        signal: ctrl.signal,
+      });
+    } catch {
+      throw new Error(ctrl.signal.aborted ? 'Stopped.' : 'Could not reach the Blips server.');
+    }
+    if (!res.ok || !res.body) throw new Error(await chatErrorOf(res));
+    // One JSON object per line: { text } pieces, then { done } or { error }. See server/index.js.
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = '';
+    let done = false;
+    try {
+      while (!done) {
+        const r = await reader.read();
+        if (r.done) break;
+        buf += r.value;
+        let nl;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          const ev = /** @type {{ text?: unknown, error?: unknown, done?: unknown }} */ (JSON.parse(line));
+          if (typeof ev.text === 'string') {
+            reply.text += ev.text;
+            if (chatOpen?.chatId === chatId) scheduleChatRender();
+          } else if (typeof ev.error === 'string') throw new Error(ev.error);
+          else if (ev.done === true) done = true;
+        }
+      }
+    } catch (err) {
+      if (ctrl.signal.aborted) throw new Error('Stopped.');
+      if (err instanceof SyntaxError) throw new Error('The reply was garbled.');
+      throw err;
+    }
+    if (!done) throw new Error('The reply was cut off.');
+    if (!reply.text.trim()) throw new Error('Claude sent an empty reply.');
+    // The newest copy: a sync may have changed the chat while the reply was written.
+    const latest = blipChats.find((c) => c.id === chatId && !c.deletedAt);
+    if (latest && replies.get(chatId) === reply) {
+      const at = nextAt(latest);
+      if (!(await putChat({ ...latest, messages: [...latest.messages, { role: 'assistant', text: reply.text, at }], updatedAt: at }))) {
+        throw new Error('Could not save the reply.');
+      }
+    }
+    if (replies.get(chatId) === reply) replies.delete(chatId);
+  } catch (err) {
+    // Start over or Delete dropped this reply on purpose: nothing to show.
+    if (replies.get(chatId) !== reply) return;
+    reply.error = err instanceof Error ? err.message : String(err);
+    reply.ctrl = null;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (chatOpen?.chatId === chatId) renderChat();
+}
+
+/** Stops a reply being written for the chat and forgets it. @param {string} chatId */
+function dropReply(chatId) {
+  const r = replies.get(chatId);
+  replies.delete(chatId);
+  r?.ctrl?.abort();
+}
+
+function closeChatMenu() {
+  ui.chatMenu.hidden = true;
+  ui.chatMore.setAttribute('aria-expanded', 'false');
+}
+
+function renameChat() {
+  const chat = shownChat();
+  if (!chat) return;
+  showDialog('Rename chat', '', 'Save', {
+    red: false,
+    input: chat.title,
+    action: async () => {
+      const title = ui.dlgInput.value.replace(/\s+/g, ' ').trim();
+      const latest = blipChats.find((c) => c.id === chat.id);
+      if (!title || !latest || title === latest.title) return;
+      if (await putChat({ ...latest, title, updatedAt: Date.now() })) renderChat();
+    },
+  });
+}
+
+/** Start over: the messages go on every device, the chat and its name stay. */
+function clearChat() {
+  const chat = shownChat();
+  if (!chat) return;
+  showDialog('Start over?', `The messages in \u201c${chat.title}\u201d are removed. The chat stays.`, 'Start over', {
+    action: async () => {
+      const latest = blipChats.find((c) => c.id === chat.id && !c.deletedAt);
+      if (!latest) return;
+      dropReply(latest.id);
+      // At or after every message it has, so the merge drops them all, here and on other devices.
+      const clearedAt = Math.max(Date.now(), ...latest.messages.map((m) => m.at));
+      if (await putChat({ ...latest, messages: [], clearedAt, updatedAt: clearedAt })) renderChat();
+    },
+  });
+}
+
+function deleteChat() {
+  const chat = shownChat();
+  if (!chat) return;
+  showDialog('Delete this chat?', `\u201c${chat.title}\u201d`, 'Delete', {
+    action: async () => {
+      const latest = blipChats.find((c) => c.id === chat.id && !c.deletedAt);
+      if (!latest) return;
+      dropReply(latest.id);
+      const now = Date.now();
+      if (!(await putChat({ ...latest, deletedAt: now, updatedAt: now }))) return;
+      if (chatOpen && chatOpen.chatId === latest.id) chatOpen.chatId = lastChat(chatOpen.blipId)?.id ?? null;
+      renderChat();
+    },
+  });
+}
+
+// The chat button in the entry composer. With text: that text goes to Claude, in the blip's latest chat,
+// and is not saved as an entry. Empty: opens the latest chat, or a new one.
+ui.entryChat.addEventListener('click', () => {
+  const blip = currentBlip();
+  if (!blip || whyFor) return;
+  const text = ui.entryText.value.trim();
+  const last = lastChat(blip.id);
+  ui.entryText.value = '';
+  draft = { id: blip.id, text: '' };
+  closeComposer();
+  // Focus inside the tap handler, or iOS won't raise the keyboard. Only for an empty new chat:
+  // after sending, or on a past chat, the keyboard would hide the reply.
+  openChat(blip.id, last?.id ?? null, { focus: !text && !last });
+  if (text) sendChat(text);
+});
+ui.chatSend.addEventListener('click', async () => {
+  const text = ui.chatText.value;
+  if (!text.trim()) return;
+  ui.chatSend.disabled = true;
+  if (await sendChat(text)) {
+    ui.chatText.value = '';
+  }
+  sizeChatText();
+});
+ui.chatText.addEventListener('input', sizeChatText);
+ui.chatText.addEventListener('keydown', (e) => {
+  // Enter is a new line, as in the entry composer. Cmd or Ctrl+Enter sends, for the Mac.
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) {
+    e.preventDefault();
+    ui.chatSend.click();
+  }
+});
+ui.chatText.addEventListener('focus', () => document.body.classList.add('typing'));
+ui.chatText.addEventListener('blur', () => {
+  if (ui.composer.hidden) document.body.classList.remove('typing');
+});
+ui.chatChips.addEventListener('click', (e) => {
+  const chip = e.target instanceof Element ? e.target.closest('.chip') : null;
+  if (!(chip instanceof HTMLElement) || !chatOpen) return;
+  closeChatMenu();
+  chatOpen.chatId = chip.dataset.chat || null;
+  renderChat();
+  ui.chatPane.scrollTop = ui.chatPane.scrollHeight;
+  if (!chatOpen.chatId) ui.chatText.focus();
+});
+ui.chatMore.addEventListener('click', () => {
+  const open = ui.chatMenu.hidden && !!shownChat();
+  ui.chatMenu.hidden = !open;
+  ui.chatMore.setAttribute('aria-expanded', String(open));
+});
+ui.chatMenu.addEventListener('click', (e) => {
+  const item = e.target instanceof Element ? e.target.closest('[data-chat-act]') : null;
+  if (!(item instanceof HTMLElement)) return;
+  closeChatMenu();
+  const act = item.dataset.chatAct;
+  if (act === 'rename') renameChat();
+  else if (act === 'clear') clearChat();
+  else if (act === 'delete') deleteChat();
+});
+ui.chatMsgs.addEventListener('click', (e) => {
+  const retry = e.target instanceof Element ? e.target.closest('[data-retry]') : null;
+  if (retry instanceof HTMLElement && retry.dataset.retry) askClaude(retry.dataset.retry);
+});
+// A tap anywhere else in the sheet closes the menu.
+ui.chat.addEventListener('pointerdown', (e) => {
+  if (ui.chatMenu.hidden || !(e.target instanceof Node)) return;
+  if (!ui.chatMenu.contains(e.target) && !ui.chatMore.contains(e.target)) closeChatMenu();
+});
+// Back to the card: a tap on the card above the sheet, on the grab bar, or Escape.
+ui.chatDim.addEventListener('click', closeChat);
+ui.chatClose.addEventListener('click', closeChat);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !ui.chat.hidden && ui.dlg.hidden) closeChat();
+});
+
+// Swipe the head of the sheet down to close it. A short pull springs back.
+/** @type {{ pointer: number, y: number, x: number, dy: number, moving: boolean } | null} */
+let chatDrag = null;
+ui.chatHead.addEventListener('pointerdown', (e) => {
+  chatDrag = { pointer: e.pointerId, x: e.clientX, y: e.clientY, dy: 0, moving: false };
+});
+ui.chatHead.addEventListener('pointermove', (e) => {
+  if (!chatDrag || e.pointerId !== chatDrag.pointer) return;
+  const dx = e.clientX - chatDrag.x;
+  const dy = e.clientY - chatDrag.y;
+  if (!chatDrag.moving) {
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+    // A sideways move scrolls the chips.
+    if (dy <= 0 || Math.abs(dy) < Math.abs(dx)) {
+      chatDrag = null;
+      return;
+    }
+    chatDrag.moving = true;
+    ui.chat.classList.add('dragging');
+    try {
+      ui.chatHead.setPointerCapture(e.pointerId);
+    } catch {}
+  }
+  chatDrag.dy = Math.max(0, dy);
+  ui.chat.style.transform = `translateY(${chatDrag.dy}px)`;
+});
+/** @param {PointerEvent} e */
+function endChatDrag(e) {
+  if (!chatDrag || e.pointerId !== chatDrag.pointer) return;
+  const { moving, dy } = chatDrag;
+  chatDrag = null;
+  if (!moving) return;
+  ui.chat.classList.remove('dragging');
+  // The click that follows a drag must not count as a tap on a chip or the grab bar.
+  const stop = (/** @type {Event} */ ev) => ev.stopPropagation();
+  ui.chatHead.addEventListener('click', stop, { capture: true, once: true });
+  setTimeout(() => ui.chatHead.removeEventListener('click', stop, { capture: true }), 0);
+  if (e.type !== 'pointercancel' && dy > 80) closeChat();
+  ui.chat.style.transform = '';
+}
+ui.chatHead.addEventListener('pointerup', endChatDrag);
+ui.chatHead.addEventListener('pointercancel', endChatDrag);
 
 // ---------- Snooze and archive ----------
 
@@ -1063,8 +1757,44 @@ function closeSheet() {
   ui.sheet.hidden = true;
   ui.backupSheet.hidden = true;
   ui.dlg.hidden = true;
+  ui.dlgInput.hidden = true;
+  ui.dlgInput.blur();
   pendingDelete = null;
+  dlgAction = null;
   closeRow();
+}
+
+/**
+ * What the dialog's main button does when it isn't deleting an entry (the chat's Rename, Start over
+ * and Delete). Null for "Delete this entry?", which uses `pendingDelete`.
+ * @type {(() => void) | null}
+ */
+let dlgAction = null;
+
+/**
+ * Opens the centred dialog.
+ * @param {string} title
+ * @param {string} text
+ * @param {string} button  the main button
+ * @param {{ red?: boolean, input?: string | null, action?: (() => void) | null }} [opts]
+ *   input: show a text field with this value. action: what the main button does.
+ */
+function showDialog(title, text, button, { red = true, input = null, action = null } = {}) {
+  ui.dlgTitle.textContent = title;
+  ui.dlgText.textContent = text;
+  ui.dlgText.hidden = text === '';
+  ui.dlgDelete.textContent = button;
+  ui.dlgDelete.classList.toggle('red', red);
+  ui.dlgInput.hidden = input === null;
+  ui.dlgInput.value = input ?? '';
+  dlgAction = action;
+  ui.dim.hidden = false;
+  ui.dlg.hidden = false;
+  // Inside the tap handler, so iOS raises the keyboard.
+  if (input !== null) {
+    ui.dlgInput.focus();
+    ui.dlgInput.select();
+  }
 }
 
 // ---------- Swipe to delete an entry ----------
@@ -1100,10 +1830,8 @@ function askDelete(row) {
       return;
     }
     openRow = row;
+    showDialog('Delete this entry?', `Linked \u201c${linkTitle(link)}\u201d`, 'Delete');
     pendingDelete = { id: blip.id, at: link.createdAt, text: linkTitle(link), linkId };
-    ui.dlgText.textContent = `Linked \u201c${linkTitle(link)}\u201d`;
-    ui.dim.hidden = false;
-    ui.dlg.hidden = false;
     return;
   }
   const at = Number(row.dataset.at);
@@ -1113,10 +1841,8 @@ function askDelete(row) {
     return;
   }
   openRow = row;
+  showDialog('Delete this entry?', `\u201c${entry.text}\u201d`, 'Delete');
   pendingDelete = { id: blip.id, at, text: entry.text };
-  ui.dlgText.textContent = `\u201c${entry.text}\u201d`;
-  ui.dim.hidden = false;
-  ui.dlg.hidden = false;
 }
 
 /** Marks the entry deleted rather than removing it, so sync carries the delete to other devices. */
@@ -1226,7 +1952,21 @@ document.addEventListener(
   true,
 );
 
-ui.dlgDelete.addEventListener('click', confirmDelete);
+ui.dlgDelete.addEventListener('click', () => {
+  const action = dlgAction;
+  if (!action) {
+    confirmDelete();
+    return;
+  }
+  closeSheet();
+  action();
+});
+ui.dlgInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault();
+    ui.dlgDelete.click();
+  }
+});
 ui.dlgCancel.addEventListener('click', closeSheet);
 
 /** Snoozing counts as seen. @param {SnoozeLength} length */
@@ -1546,6 +2286,7 @@ async function searchMeaning(q) {
  */
 function showTab(next, { keepSheet = false } = {}) {
   closeComposer();
+  closeChat();
   if (!keepSheet) closeSheet();
   selected = null;
   ui.topSelect.hidden = true;
@@ -1590,6 +2331,7 @@ function showTab(next, { keepSheet = false } = {}) {
 function openDetail(id, { linkFrom: from = null, keepStack = false } = {}) {
   if (!blips.some((b) => b.id === id)) return;
   closeComposer();
+  closeChat();
   hideUndo();
   if (!keepStack) detailStack = [];
   detailId = id;
@@ -1670,6 +2412,7 @@ function showDuplicate(blip) {
 
 function openNew() {
   closeComposer();
+  closeChat();
   closeSheet();
   ui.newText.value = '';
   newLink = null;
@@ -1797,10 +2540,10 @@ function openBackup() {
   ui.backupSheet.hidden = false;
 }
 
-/** Every blip with every field, including archived and sent ones, and every link record. */
+/** Every blip with every field, including archived and sent ones, and every link and chat record. */
 async function exportBlips() {
   const now = Date.now();
-  const json = JSON.stringify({ format: EXPORT_FORMAT, version: 1, exportedAt: now, blips, links: blipLinks }, null, 2);
+  const json = JSON.stringify({ format: EXPORT_FORMAT, version: 1, exportedAt: now, blips, links: blipLinks, chats: blipChats }, null, 2);
   const d = new Date(now);
   const name = `blips-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`;
   const file = new File([json], name, { type: 'application/json' });
@@ -1903,6 +2646,75 @@ function parseLink(raw) {
 }
 
 /**
+ * Checks one chat record from a sync reply or a file. Mirrors parseChat in server/blips.js, including
+ * dropping messages at or before `clearedAt`.
+ * @param {unknown} raw
+ * @returns {BlipChat | null}
+ */
+function parseChat(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const c = /** @type {Record<string, unknown>} */ (raw);
+  const num = (/** @type {unknown} */ v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const createdAt = num(c.createdAt);
+  const updatedAt = num(c.updatedAt);
+  if (typeof c.id !== 'string' || !c.id || typeof c.blipId !== 'string' || !c.blipId) return null;
+  if (createdAt === null || updatedAt === null) return null;
+  if (c.messages !== undefined && !Array.isArray(c.messages)) return null;
+  const clearedAt = num(c.clearedAt);
+  /** @type {ChatMessage[]} */
+  const messages = [];
+  for (const v of /** @type {unknown[]} */ (c.messages ?? [])) {
+    const m = /** @type {Record<string, unknown> | null} */ (v && typeof v === 'object' ? v : null);
+    const at = num(m?.at);
+    if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.text !== 'string' || at === null) return null;
+    if (clearedAt === null || at > clearedAt) messages.push({ role: m.role, text: m.text, at });
+  }
+  return {
+    id: c.id,
+    blipId: c.blipId,
+    title: typeof c.title === 'string' ? c.title : '',
+    messages: sortMessages(messages),
+    appId: typeof c.appId === 'string' && c.appId ? c.appId : null,
+    clearedAt,
+    createdAt,
+    updatedAt,
+    deletedAt: num(c.deletedAt),
+  };
+}
+
+/** By time, with a fixed order for equal times, as in server/blips.js. @param {ChatMessage[]} list */
+function sortMessages(list) {
+  const key = (/** @type {ChatMessage} */ m) => `${m.role}\n${m.text}`;
+  return list.sort((x, y) => x.at - y.at || (key(x) < key(y) ? -1 : key(x) > key(y) ? 1 : 0));
+}
+
+/**
+ * The merge the server does (mergeChat in server/blips.js), for import: newer wins the title, messages
+ * are joined, the later Start over and the earlier delete win.
+ * @param {BlipChat} a
+ * @param {BlipChat} b
+ * @returns {BlipChat}
+ */
+function mergeChat(a, b) {
+  const newer =
+    a.updatedAt !== b.updatedAt ? (a.updatedAt > b.updatedAt ? a : b) : JSON.stringify(a) > JSON.stringify(b) ? a : b;
+  const cleared = [a.clearedAt, b.clearedAt].filter((t) => typeof t === 'number');
+  const clearedAt = cleared.length ? Math.max(...cleared) : null;
+  /** @type {Map<string, ChatMessage>} */
+  const messages = new Map();
+  for (const m of [...a.messages, ...b.messages]) {
+    if (clearedAt === null || m.at > clearedAt) messages.set(`${m.at}\n${m.role}\n${m.text}`, m);
+  }
+  const deleted = [a.deletedAt, b.deletedAt].filter((t) => typeof t === 'number');
+  return {
+    ...newer,
+    messages: sortMessages([...messages.values()]),
+    clearedAt,
+    deletedAt: deleted.length ? Math.min(...deleted) : null,
+  };
+}
+
+/**
  * Merges a backup by id: new blips are added, and for a blip on both sides the newer updatedAt wins.
  * Nothing on the phone is removed.
  * @param {File} file
@@ -1942,6 +2754,17 @@ async function importFile(file) {
     }
     incomingLinks.push(l);
   }
+  // Files from before step 9 have no chats.
+  /** @type {BlipChat[]} */
+  const incomingChats = [];
+  for (const raw of Array.isArray(d.chats) ? d.chats : []) {
+    const c = parseChat(raw);
+    if (!c) {
+      ui.backupStatus.textContent = 'The file has a broken chat. Nothing imported.';
+      return;
+    }
+    incomingChats.push(c);
+  }
   const byId = new Map(blips.map((b) => [b.id, b]));
   /** @type {Blip[]} */
   const toWrite = [];
@@ -1971,14 +2794,26 @@ async function importFile(file) {
     linksToWrite.push(merged);
     linksById.set(l.id, merged);
   }
+  const chatsById = new Map(blipChats.map((c) => [c.id, c]));
+  /** @type {BlipChat[]} */
+  const chatsToWrite = [];
+  for (const c of incomingChats) {
+    const mine = chatsById.get(c.id);
+    const merged = mine ? mergeChat(mine, c) : c;
+    if (mine && JSON.stringify(merged) === JSON.stringify(mine)) continue;
+    chatsToWrite.push(merged);
+    chatsById.set(c.id, merged);
+  }
   try {
     await saveBlips(toWrite);
     if (linksToWrite.length) await saveLinks(linksToWrite);
+    if (chatsToWrite.length) await saveChats(chatsToWrite);
   } catch (err) {
     ui.backupStatus.textContent = `Import failed: ${err}.`;
     return;
   }
   blipLinks = [...linksById.values()];
+  blipChats = [...chatsById.values()];
   blips = [...byId.values()];
   ui.backupStatus.textContent = `Added ${added}, updated ${updated}, unchanged ${incoming.length - added - updated}.`;
   showTab(tab, { keepSheet: true });
@@ -2014,19 +2849,21 @@ function requestSync() {
 }
 
 /**
- * The pending blips and links and the sync state, read in one transaction.
- * @returns {Promise<{ state: SyncState, send: Blip[], sendLinks: BlipLink[] }>}
+ * The pending blips, links and chats and the sync state, read in one transaction.
+ * @returns {Promise<{ state: SyncState, send: Blip[], sendLinks: BlipLink[], sendChats: BlipChat[] }>}
  */
 async function readOutbox() {
   const db = await dbPromise;
   return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE, PENDING, META, LINKS, LINK_PENDING]);
+    const tx = db.transaction([STORE, PENDING, META, LINKS, LINK_PENDING, CHATS, CHAT_PENDING]);
     /** @type {SyncState} */
     let state = { serverId: null, seq: 0 };
     /** @type {Blip[]} */
     const send = [];
     /** @type {BlipLink[]} */
     const sendLinks = [];
+    /** @type {BlipChat[]} */
+    const sendChats = [];
     const meta = tx.objectStore(META).get('sync');
     meta.onsuccess = () => {
       if (meta.result) state = meta.result;
@@ -2045,14 +2882,15 @@ async function readOutbox() {
     };
     collect(PENDING, STORE, send);
     collect(LINK_PENDING, LINKS, sendLinks);
-    tx.oncomplete = () => resolve({ state, send, sendLinks });
+    collect(CHAT_PENDING, CHATS, sendChats);
+    tx.oncomplete = () => resolve({ state, send, sendLinks, sendChats });
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
   });
 }
 
 /**
- * Blips and links each: the records sent, the server's records, and where they are kept.
+ * Blips, links and chats each: the records sent, the server's records, and where they are kept.
  * @typedef {{ storeName: string, pendingName: string, sent: { id: string, updatedAt: number }[], incoming: { id: string, updatedAt: number }[] }} SyncSide
  */
 
@@ -2069,7 +2907,7 @@ async function readOutbox() {
 async function applySync(sides, state, reset, copyInfo) {
   const db = await dbPromise;
   return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE, PENDING, META, LINKS, LINK_PENDING], 'readwrite');
+    const tx = db.transaction([STORE, PENDING, META, LINKS, LINK_PENDING, CHATS, CHAT_PENDING], 'readwrite');
     tx.objectStore(META).put(state, 'sync');
     tx.objectStore(META).put(copyInfo, 'copies');
     for (const { storeName, pendingName, sent, incoming } of sides) {
@@ -2110,14 +2948,14 @@ async function applySync(sides, state, reset, copyInfo) {
 }
 
 async function runSync() {
-  const { state, send, sendLinks } = await readOutbox();
+  const { state, send, sendLinks, sendChats } = await readOutbox();
   const res = await fetch('./api/sync', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ serverId: state.serverId, since: state.seq, blips: send, links: sendLinks }),
+    body: JSON.stringify({ serverId: state.serverId, since: state.seq, blips: send, links: sendLinks, chats: sendChats }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = /** @type {{ serverId?: unknown, seq?: unknown, blips?: unknown, links?: unknown, copies?: unknown }} */ (
+  const data = /** @type {{ serverId?: unknown, seq?: unknown, blips?: unknown, links?: unknown, chats?: unknown, copies?: unknown }} */ (
     await res.json()
   );
   if (typeof data.serverId !== 'string' || typeof data.seq !== 'number' || !Array.isArray(data.blips)) {
@@ -2139,11 +2977,21 @@ async function runSync() {
     if (!l) throw new Error('broken link in reply');
     incomingLinks.push(l);
   }
+  // Likewise a server from before step 9 has no `chats`.
+  const serverHasChats = Array.isArray(data.chats);
+  /** @type {BlipChat[]} */
+  const incomingChats = [];
+  for (const raw of serverHasChats ? /** @type {unknown[]} */ (data.chats) : []) {
+    const c = parseChat(raw);
+    if (!c) throw new Error('broken chat in reply');
+    incomingChats.push(c);
+  }
   const copyInfo = parseCopies(data.copies);
   const reset = data.serverId !== state.serverId;
   /** @type {SyncSide[]} */
   const sides = [{ storeName: STORE, pendingName: PENDING, sent: send, incoming }];
   if (serverHasLinks) sides.push({ storeName: LINKS, pendingName: LINK_PENDING, sent: sendLinks, incoming: incomingLinks });
+  if (serverHasChats) sides.push({ storeName: CHATS, pendingName: CHAT_PENDING, sent: sendChats, incoming: incomingChats });
   await applySync(sides, { serverId: data.serverId, seq: data.seq }, reset, copyInfo);
   const copiesChanged = JSON.stringify(Object.fromEntries(copies)) !== JSON.stringify(copyInfo);
   copies = new Map(Object.entries(copyInfo));
@@ -2160,6 +3008,11 @@ async function runSync() {
     return theirs.length !== known.size || theirs.some((x) => known.get(x.id) !== JSON.stringify(x));
   };
   const linksChanged = differs(blipLinks, storedLinks);
+  const storedChats = await loadChats();
+  if (differs(blipChats, storedChats)) {
+    blipChats = storedChats;
+    renderChat();
+  }
   if (copiesChanged || linksChanged || differs(blips, stored)) {
     blipLinks = storedLinks;
     showSynced(stored);
@@ -2230,7 +3083,7 @@ function showSynced(stored) {
     return;
   }
   const shown = blips.find((b) => b.id === currentId);
-  const busy = !ui.composer.hidden || !ui.sheet.hidden || !ui.dlg.hidden;
+  const busy = !ui.composer.hidden || !ui.sheet.hidden || !ui.dlg.hidden || !ui.chat.hidden;
   if (!busy && (!shown || !inFeed(shown, Date.now()))) {
     currentId = pickRandom(currentId);
     renderFeed();
@@ -2355,7 +3208,7 @@ document.addEventListener(
   'touchmove',
   (e) => {
     const target = e.target instanceof Element ? e.target : null;
-    if (!target?.closest('.card, .list, textarea')) e.preventDefault();
+    if (!target?.closest('.card, .list, textarea, .cpane, .cscroll')) e.preventDefault();
   },
   { passive: false },
 );
@@ -2367,6 +3220,7 @@ function fitViewport() {
   const root = document.documentElement.style;
   root.setProperty('--app-h', `${vv.height}px`);
   root.setProperty('--app-top', `${vv.offsetTop}px`);
+  placeChat();
 }
 vv?.addEventListener('resize', fitViewport);
 vv?.addEventListener('scroll', fitViewport);
@@ -2375,6 +3229,7 @@ async function start() {
   try {
     blips = await loadBlips();
     blipLinks = await loadLinks();
+    blipChats = await loadChats();
     await loadCopies();
   } catch (err) {
     alert(`Could not open the database: ${err}`);

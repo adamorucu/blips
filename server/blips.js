@@ -50,6 +50,26 @@ import { randomUUID } from 'node:crypto';
  * @property {number | null} deletedAt
  */
 
+/**
+ * A chat with Claude about a blip (step 9). Its own record, synced like links. Only the devices write
+ * chats; the server merges them. Same shape as the `BlipChat` typedef in app.js.
+ * @typedef {Object} ChatMessage
+ * @property {'user' | 'assistant'} role
+ * @property {string} text
+ * @property {number} at
+ *
+ * @typedef {Object} BlipChat
+ * @property {string} id
+ * @property {string} blipId
+ * @property {string} title
+ * @property {ChatMessage[]} messages
+ * @property {string | null} appId  the app made in this chat (step 9b)
+ * @property {number | null} clearedAt  Start over: messages at or before it are gone on every device
+ * @property {number} createdAt
+ * @property {number} updatedAt
+ * @property {number | null} deletedAt
+ */
+
 /** @param {DatabaseSync} db */
 export function setup(db) {
   db.exec(`
@@ -60,6 +80,12 @@ export function setup(db) {
       data TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS links (
+      id TEXT PRIMARY KEY,
+      updatedAt INTEGER NOT NULL,
+      seq INTEGER NOT NULL UNIQUE,
+      data TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS chats (
       id TEXT PRIMARY KEY,
       updatedAt INTEGER NOT NULL,
       seq INTEGER NOT NULL UNIQUE,
@@ -183,19 +209,95 @@ export function mergeLink(a, b) {
 }
 
 /**
- * Stores the device's blips and links, then returns every blip and link changed after `since`,
+ * Checks one chat record from a request and puts its fields in a fixed order. Mirrors parseChat in app.js.
+ * Messages at or before `clearedAt` are dropped here too, so a stale copy can't carry them.
+ * @param {unknown} raw
+ * @returns {BlipChat | null}
+ */
+export function parseChat(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const c = /** @type {Record<string, unknown>} */ (raw);
+  const num = (/** @type {unknown} */ v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const createdAt = num(c.createdAt);
+  const updatedAt = num(c.updatedAt);
+  if (typeof c.id !== 'string' || !c.id || typeof c.blipId !== 'string' || !c.blipId) return null;
+  if (createdAt === null || updatedAt === null) return null;
+  if (c.messages !== undefined && !Array.isArray(c.messages)) return null;
+  const clearedAt = num(c.clearedAt);
+  /** @type {ChatMessage[]} */
+  const messages = [];
+  for (const v of /** @type {unknown[]} */ (c.messages ?? [])) {
+    const m = /** @type {Record<string, unknown> | null} */ (v && typeof v === 'object' ? v : null);
+    const at = num(m?.at);
+    if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.text !== 'string' || at === null) return null;
+    if (clearedAt === null || at > clearedAt) messages.push({ role: m.role, text: m.text, at });
+  }
+  return {
+    id: c.id,
+    blipId: c.blipId,
+    title: typeof c.title === 'string' ? c.title : '',
+    messages: sortMessages(messages),
+    appId: typeof c.appId === 'string' && c.appId ? c.appId : null,
+    clearedAt,
+    createdAt,
+    updatedAt,
+    deletedAt: num(c.deletedAt),
+  };
+}
+
+/** By time, with a fixed order for equal times, so every device lists them the same. @param {ChatMessage[]} list */
+function sortMessages(list) {
+  const key = (/** @type {ChatMessage} */ m) => `${m.role}\n${m.text}`;
+  return list.sort((x, y) => x.at - y.at || (key(x) < key(y) ? -1 : key(x) > key(y) ? 1 : 0));
+}
+
+/**
+ * The newer `updatedAt` wins the title and app. Messages are merged by time, role and text, so a
+ * message added on two devices is never lost. Start over keeps the later `clearedAt` and drops every
+ * message at or before it, so a device that still has the old messages can't bring them back.
+ * A chat deleted on either side stays deleted, with the earlier `deletedAt`.
+ * @param {BlipChat} a
+ * @param {BlipChat} b
+ * @returns {BlipChat}
+ */
+export function mergeChat(a, b) {
+  const newer =
+    a.updatedAt !== b.updatedAt ? (a.updatedAt > b.updatedAt ? a : b) : JSON.stringify(a) > JSON.stringify(b) ? a : b;
+  const cleared = [a.clearedAt, b.clearedAt].filter((t) => typeof t === 'number');
+  const clearedAt = cleared.length ? Math.max(...cleared) : null;
+  /** @type {Map<string, ChatMessage>} */
+  const messages = new Map();
+  for (const m of [...a.messages, ...b.messages]) {
+    if (clearedAt === null || m.at > clearedAt) messages.set(`${m.at}\n${m.role}\n${m.text}`, m);
+  }
+  const deleted = [a.deletedAt, b.deletedAt].filter((t) => typeof t === 'number');
+  return {
+    ...newer,
+    messages: sortMessages([...messages.values()]),
+    clearedAt,
+    deletedAt: deleted.length ? Math.min(...deleted) : null,
+  };
+}
+
+/**
+ * Stores the device's blips, links and chats, then returns every record changed after `since`,
  * including the merged versions of the ones just sent. A device that knows a different server id
- * gets everything. Blips and links share one change number, so one `seq` covers both.
- * A request without `links` (an app from before step 7) syncs blips as before.
+ * gets everything. All three share one change number, so one `seq` covers them.
+ * A request without `links` (an app from before step 7) or `chats` (before step 9) syncs the rest as before.
  * @param {DatabaseSync} db
- * @param {{ serverId: string | null, since: number, blips: Blip[], links?: BlipLink[] }} req
- * @returns {{ serverId: string, seq: number, blips: Blip[], links: BlipLink[] }}
+ * @param {{ serverId: string | null, since: number, blips: Blip[], links?: BlipLink[], chats?: BlipChat[] }} req
+ * @returns {{ serverId: string, seq: number, blips: Blip[], links: BlipLink[], chats: BlipChat[] }}
  */
 export function sync(db, req) {
   const serverId = /** @type {{ value: string }} */ (db.prepare("SELECT value FROM meta WHERE key = 'serverId'").get()).value;
   const maxSeq = () =>
     /** @type {{ s: number }} */ (
-      db.prepare('SELECT MAX(COALESCE((SELECT MAX(seq) FROM blips), 0), COALESCE((SELECT MAX(seq) FROM links), 0)) AS s').get()
+      db
+        .prepare(
+          'SELECT MAX(COALESCE((SELECT MAX(seq) FROM blips), 0), COALESCE((SELECT MAX(seq) FROM links), 0), ' +
+            'COALESCE((SELECT MAX(seq) FROM chats), 0)) AS s',
+        )
+        .get()
     ).s;
 
   let seq = 0;
@@ -205,7 +307,7 @@ export function sync(db, req) {
    * `since` (the server's copy was already newer, so nothing was written), or the device would keep
    * its older copy once it clears them from pending.
    * @template {{ id: string, updatedAt: number }} T
-   * @param {'blips' | 'links'} table
+   * @param {'blips' | 'links' | 'chats'} table
    * @param {T[]} sent
    * @param {(raw: unknown) => T | null} parse
    * @param {(a: T, b: T) => T} merge
@@ -235,11 +337,14 @@ export function sync(db, req) {
   let blipsDiffer;
   /** @type {Map<string, BlipLink>} */
   let linksDiffer;
+  /** @type {Map<string, BlipChat>} */
+  let chatsDiffer;
   db.exec('BEGIN');
   try {
     seq = maxSeq();
     blipsDiffer = store('blips', req.blips, parseBlip, mergeBlip);
     linksDiffer = store('links', req.links ?? [], parseLink, mergeLink);
+    chatsDiffer = store('chats', req.chats ?? [], parseChat, mergeChat);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
@@ -249,7 +354,7 @@ export function sync(db, req) {
   const since = req.serverId === serverId ? req.since : 0;
   /**
    * @template T
-   * @param {'blips' | 'links'} table
+   * @param {'blips' | 'links' | 'chats'} table
    * @param {(raw: unknown) => T | null} parse
    * @param {Map<string, T & { id: string }>} differ
    */
@@ -265,5 +370,6 @@ export function sync(db, req) {
     seq: maxSeq(),
     blips: changed('blips', parseBlip, blipsDiffer),
     links: changed('links', parseLink, linksDiffer),
+    chats: changed('chats', parseChat, chatsDiffer),
   };
 }
