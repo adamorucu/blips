@@ -276,6 +276,10 @@ body.typing .app { padding-bottom: 10px; }
           text-decoration: underline; text-underline-offset: 3px; }
 .e .why.set { color: var(--foreground); font-size: 16px; text-decoration: none; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+/* A chat entry: its title and how many messages, tapped to open the chat. */
+.e .csub { display: block; margin-top: 4px; font-size: 14px; color: var(--muted-foreground); }
+.e.tap { cursor: pointer; }
+
 /* "Why link <title>?" above the composer */
 .ctx { font-size: 13px; color: var(--muted-foreground); padding: 12px 6px 0; overflow-wrap: anywhere; }
 .ctx b { color: var(--foreground); font-weight: 600; }

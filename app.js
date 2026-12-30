@@ -659,11 +659,12 @@ function renderFeed() {
   if (blip) {
     ui.cardText.textContent = blipTitle(blip);
     renderCardLink(blip);
-    // Text entries and link entries in one dated list. Link entries come from the link records.
-    /** @type {({ at: number, entry: Entry } | { at: number, link: BlipLink })[]} */
+    // Text, link and chat entries in one dated list. Link and chat entries come from their records.
+    /** @type {({ at: number, entry: Entry } | { at: number, link: BlipLink } | { at: number, chat: BlipChat })[]} */
     const rows = [
       ...visibleEntries(blip).map((entry) => ({ at: entry.at, entry })),
       ...liveLinks(blip.id).map((link) => ({ at: link.createdAt, link })),
+      ...liveChats(blip.id).map((chat) => ({ at: chat.createdAt, chat })),
     ].sort((a, b) => a.at - b.at);
     ui.cardEntries.replaceChildren(
       ...rows.map((r) => {
@@ -681,6 +682,20 @@ function renderFeed() {
           row.dataset.at = String(r.at);
           date.textContent = shortDate(r.at);
           e.append(date, r.entry.text);
+        } else if ('chat' in r) {
+          // A tap opens the sheet on this chat.
+          row.dataset.chat = r.chat.id;
+          e.classList.add('tap');
+          date.textContent = `${shortDate(r.at)} \u00b7 chat`;
+          const line = document.createElement('span');
+          line.className = 'lline';
+          line.innerHTML = CHAT_ICON;
+          line.append(r.chat.title);
+          const count = document.createElement('span');
+          count.className = 'csub';
+          const n = r.chat.messages.length;
+          count.textContent = n === 0 ? 'No messages' : n === 1 ? '1 message' : `${n} messages`;
+          e.append(date, line, count);
         } else {
           row.dataset.link = r.link.id;
           date.textContent = `${shortDate(r.at)} \u00b7 linked`;
@@ -744,6 +759,8 @@ function renderCardLink(blip) {
 
 const LINK_ICON =
   '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>';
+const CHAT_ICON =
+  '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
 const ARROW_ICON =
   '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7M9 7h8v8"/></svg>';
 const CHECK_ICON =
@@ -1146,6 +1163,8 @@ async function putChat(chat) {
     return false;
   }
   blipChats = blipChats.some((c) => c.id === chat.id) ? blipChats.map((c) => (c.id === chat.id ? chat : c)) : [...blipChats, chat];
+  // The card behind the sheet lists the blip's chats.
+  if (chat.blipId === currentBlip()?.id) renderFeed();
   return true;
 }
 
@@ -1562,8 +1581,8 @@ function clearChat() {
   });
 }
 
-function deleteChat() {
-  const chat = shownChat();
+/** @param {BlipChat | undefined} [chat]  the one in the sheet when not given */
+function deleteChat(chat = shownChat()) {
   if (!chat) return;
   showDialog('Delete this chat?', `\u201c${chat.title}\u201d`, 'Delete', {
     action: async () => {
@@ -1823,6 +1842,18 @@ function closeRow() {
 function askDelete(row) {
   const blip = currentBlip();
   const linkId = row.dataset.link;
+  const chatId = row.dataset.chat;
+  if (chatId) {
+    // A chat entry is the chat record: deleting it deletes the chat, as Delete in the sheet does.
+    const chat = blip && liveChats(blip.id).find((c) => c.id === chatId);
+    if (!chat) {
+      closeRow();
+      return;
+    }
+    openRow = row;
+    deleteChat(chat);
+    return;
+  }
   if (linkId) {
     const link = blip && liveLinks(blip.id).find((l) => l.id === linkId);
     if (!blip || !link) {
@@ -1935,7 +1966,11 @@ ui.cardEntries.addEventListener('click', (e) => {
   const why = target?.closest('.why');
   if (target?.closest('.del') && row instanceof HTMLElement) askDelete(row);
   else if (openRow) closeRow();
-  else if (why instanceof HTMLElement && why.dataset.why) {
+  else if (row instanceof HTMLElement && row.dataset.chat) {
+    const blip = currentBlip();
+    e.stopPropagation();
+    if (blip) openChat(blip.id, row.dataset.chat);
+  } else if (why instanceof HTMLElement && why.dataset.why) {
     // Kept from the card's handler, which would close the composer it is opening.
     e.stopPropagation();
     openWhy(why.dataset.why);
