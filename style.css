@@ -243,3 +243,48 @@ body.typing .app { padding-bottom: 10px; }
 .search input::-webkit-search-cancel-button, .search input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
 .search .clear { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; color: var(--muted-foreground); }
 .search.off { opacity: .4; }
+
+/* Related (step 7): a row at the end of the card that scrolls sideways, edge to edge across the card. */
+/* margin-top auto puts it at the bottom of a short card, as in the mockup; on a long card it follows the last entry. */
+.rel { margin: auto -22px -4px; padding-top: 22px; flex: none; }
+.rhead { font-size: 12px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--muted-foreground);
+         padding: 0 22px 8px; }
+.rscroll { display: flex; gap: 10px; overflow-x: auto; padding: 0 22px 4px; scrollbar-width: none; overscroll-behavior-x: contain;
+           scroll-padding: 0 22px; scroll-snap-type: x proximity; }
+.rscroll::-webkit-scrollbar { display: none; }
+.rbox { flex: none; width: 172px; border: 1px solid var(--border); background: var(--card); border-radius: 16px;
+        padding: 10px 12px 12px; font-size: 15px; line-height: 1.3; cursor: pointer; scroll-snap-align: start;
+        user-select: none; -webkit-user-select: none; outline: none; }
+.rbox:active { transform: scale(.97); }
+.rbox:focus-visible { border-color: var(--foreground); }
+.rbox b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600;
+          margin-top: 4px; overflow-wrap: anywhere; }
+.rbox small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted-foreground);
+              font-size: 12.5px; margin-top: 3px; }
+.rbox.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 8%, var(--card)); }
+.rtop { display: flex; justify-content: space-between; align-items: center; }
+.kind { font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
+.lk { font-size: 12px; font-weight: 650; color: var(--primary); display: inline-flex; gap: 3px; align-items: center; }
+.ob { width: 28px; height: 28px; border-radius: 50%; background: var(--secondary); color: var(--foreground);
+      display: flex; align-items: center; justify-content: center; margin: -4px -4px 0 0; flex: none; }
+.ob:active { transform: scale(.9); }
+
+/* A link entry: the linked item's title, and "Add why" or the why under it. */
+.lline { display: flex; gap: 6px; align-items: center; font-weight: 600; }
+.lline svg { flex: none; color: var(--muted-foreground); }
+.e .why { display: block; margin-top: 4px; font-size: 14px; color: var(--muted-foreground); text-align: left;
+          text-decoration: underline; text-underline-offset: 3px; }
+.e .why.set { color: var(--foreground); font-size: 16px; text-decoration: none; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* "Why link <title>?" above the composer */
+.ctx { font-size: 13px; color: var(--muted-foreground); padding: 12px 6px 0; overflow-wrap: anywhere; }
+.ctx b { color: var(--foreground); font-weight: 600; }
+.ctx + .composer { padding-top: 8px; }
+
+/* "Link to this blip", in place of Next on a blip opened from a Related arrow */
+.next.linkhere { gap: 8px; }
+.next.linkhere.on { color: var(--primary); box-shadow: 0 0 0 1.5px var(--primary), 0 2px 8px var(--shadow); }
+
+/* "By meaning" in All, between the text matches and the matches from the server */
+.list-label { font-size: 12px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--muted-foreground);
+              padding: 8px 4px 0; }

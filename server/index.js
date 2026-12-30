@@ -15,7 +15,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
-import { parseBlip, setup, sync } from './blips.js';
+import { parseBlip, parseLink, setup, sync } from './blips.js';
 import { createCopies } from './copies.js';
 import { createEmbedder } from './embeddings.js';
 import { createIndex } from './related.js';
@@ -54,7 +54,8 @@ app.get('/api/health', (c) => {
   return c.json({ ok: row.ok === 1 });
 });
 
-// The app sends its pending blips and gets back everything changed after `since`. See blips.js.
+// The app sends its pending blips and links and gets back everything changed after `since`. See blips.js.
+// `links` is optional, so an app from before step 7 still syncs.
 app.post('/api/sync', async (c) => {
   /** @type {unknown} */
   let body;
@@ -74,8 +75,15 @@ app.post('/api/sync', async (c) => {
     if (!blip) return c.json({ error: 'broken blip', blip: raw }, 400);
     blips.push(blip);
   }
+  if (b.links !== undefined && !Array.isArray(b.links)) return c.json({ error: 'expected links to be a list' }, 400);
+  const links = [];
+  for (const raw of /** @type {unknown[]} */ (b.links ?? [])) {
+    const link = parseLink(raw);
+    if (!link) return c.json({ error: 'broken link', link: raw }, 400);
+    links.push(link);
+  }
   const serverId = typeof b.serverId === 'string' ? b.serverId : null;
-  const result = sync(db, { serverId, since, blips });
+  const result = sync(db, { serverId, since, blips, links });
   copies.noteLinks(blips);
   // Embedding happens later in the background, so it can't slow or fail the sync.
   try {

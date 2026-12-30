@@ -19,6 +19,8 @@ const URL_FILE = process.env.BLIPS_EMBED_URL_FILE ?? join(homedir(), '.blips', '
 const BATCH = 32;
 const TIMEOUT_MS = 60000;
 const RETRIES = 5;
+// A search query waits on the reply, so it gets one short try instead of the retries above.
+const FAST_TIMEOUT_MS = 5000;
 // BGE M3 takes about 8k tokens. The longest note on 30 Dec was 18.7k characters (about 5k tokens),
 // so cutting at this length only matters for unusually long texts.
 const MAX_CHARS = 24000;
@@ -44,8 +46,12 @@ export function createEmbedder() {
   const url = readConfig(URL_FILE);
   const ready = Boolean(key && url);
 
-  /** @param {string[]} input @returns {Promise<number[][]>} */
-  async function request(input) {
+  /**
+   * @param {string[]} input
+   * @param {{ retries: number, timeoutMs: number }} opts
+   * @returns {Promise<number[][]>}
+   */
+  async function request(input, { retries, timeoutMs }) {
     for (let attempt = 0; ; attempt++) {
       let res;
       try {
@@ -53,15 +59,15 @@ export function createEmbedder() {
           method: 'POST',
           headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({ model: MODEL, input }),
-          signal: AbortSignal.timeout(TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         });
       } catch (err) {
-        if (attempt >= RETRIES) throw err;
+        if (attempt >= retries) throw err;
         await sleep(1000 * 2 ** attempt);
         continue;
       }
       // 429 is "rate-limited or overloaded"; 5xx is worth another try too.
-      if ((res.status === 429 || res.status >= 500) && attempt < RETRIES) {
+      if ((res.status === 429 || res.status >= 500) && attempt < retries) {
         await sleep(1000 * 2 ** attempt);
         continue;
       }
@@ -77,16 +83,19 @@ export function createEmbedder() {
     ready,
     /**
      * Embeds texts in batches, in order. Empty texts are sent as a single space.
+     * `fast` is for a request someone waits on (search): no retries and a 5 s timeout, so it fails
+     * quickly when the gateway can't be reached. Background indexing keeps the retries.
      * @param {string[]} texts
+     * @param {{ fast?: boolean }} [opts]
      * @returns {Promise<number[][]>}
      */
-    async embed(texts) {
+    async embed(texts, { fast = false } = {}) {
       if (!ready) throw new Error(`embeddings: no key or URL (looked in ${KEY_FILE} and ${URL_FILE})`);
       /** @type {number[][]} */
       const out = [];
       for (let i = 0; i < texts.length; i += BATCH) {
         const batch = texts.slice(i, i + BATCH).map((t) => t.slice(0, MAX_CHARS) || ' ');
-        out.push(...(await request(batch)));
+        out.push(...(await request(batch, fast ? { retries: 0, timeoutMs: FAST_TIMEOUT_MS } : { retries: RETRIES, timeoutMs: TIMEOUT_MS })));
       }
       return out;
     },

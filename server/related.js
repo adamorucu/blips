@@ -325,7 +325,7 @@ export function createIndex(db, copies, embedder, { vault, scanMs }) {
    */
   async function search(q, limit) {
     if (!embedder.ready) return { ready: false, items: [] };
-    const [v] = await embedder.embed([q]);
+    const [v] = await embedder.embed([q], { fast: true });
     return { ready: true, items: top(unit(Float32Array.from(v)), (x) => x.kind === 'blip', limit) };
   }
 
