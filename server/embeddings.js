@@ -1,0 +1,107 @@
+// @ts-check
+// The one place that calls an embedding API, so the provider can change when the server moves.
+// Speaks the OpenAI embeddings format (POST { model, input: string[] }).
+// Config, all optional:
+//   BLIPS_EMBED_MODEL     model name (default baai-bge-m3-interactive)
+//   BLIPS_EMBED_KEY_FILE  file holding the key (default ~/.blips/aigw-key)
+//   BLIPS_EMBED_URL_FILE  file holding the endpoint URL (default ~/.blips/aigw-url)
+// The key and URL live in files outside the repo, because the repo is public.
+
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+const MODEL = process.env.BLIPS_EMBED_MODEL ?? 'baai-bge-m3-interactive';
+const KEY_FILE = process.env.BLIPS_EMBED_KEY_FILE ?? join(homedir(), '.blips', 'aigw-key');
+const URL_FILE = process.env.BLIPS_EMBED_URL_FILE ?? join(homedir(), '.blips', 'aigw-url');
+
+// 64 texts per request got rate-limited on 30 Dec; 32 took about 0.9 s.
+const BATCH = 32;
+const TIMEOUT_MS = 60000;
+const RETRIES = 5;
+// BGE M3 takes about 8k tokens. The longest note on 30 Dec was 18.7k characters (about 5k tokens),
+// so cutting at this length only matters for unusually long texts.
+const MAX_CHARS = 24000;
+
+/** @param {string} path */
+function readConfig(path) {
+  try {
+    return readFileSync(path, 'utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
+/** @param {number} ms */
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Embeddings are only comparable within one model, so every stored vector should keep `model`
+ * next to it; a vector with a different model is out of date and gets embedded again.
+ */
+export function createEmbedder() {
+  const key = readConfig(KEY_FILE);
+  const url = readConfig(URL_FILE);
+  const ready = Boolean(key && url);
+
+  /** @param {string[]} input @returns {Promise<number[][]>} */
+  async function request(input) {
+    for (let attempt = 0; ; attempt++) {
+      let res;
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: MODEL, input }),
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+      } catch (err) {
+        if (attempt >= RETRIES) throw err;
+        await sleep(1000 * 2 ** attempt);
+        continue;
+      }
+      // 429 is "rate-limited or overloaded"; 5xx is worth another try too.
+      if ((res.status === 429 || res.status >= 500) && attempt < RETRIES) {
+        await sleep(1000 * 2 ** attempt);
+        continue;
+      }
+      if (!res.ok) throw new Error(`embeddings: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+      const body = /** @type {{ data: { index: number, embedding: number[] }[] }} */ (await res.json());
+      return [...body.data].sort((a, b) => a.index - b.index).map((d) => d.embedding);
+    }
+  }
+
+  return {
+    model: MODEL,
+    /** False when the key or URL file is missing; then related items and search by meaning stay off. */
+    ready,
+    /**
+     * Embeds texts in batches, in order. Empty texts are sent as a single space.
+     * @param {string[]} texts
+     * @returns {Promise<number[][]>}
+     */
+    async embed(texts) {
+      if (!ready) throw new Error(`embeddings: no key or URL (looked in ${KEY_FILE} and ${URL_FILE})`);
+      /** @type {number[][]} */
+      const out = [];
+      for (let i = 0; i < texts.length; i += BATCH) {
+        const batch = texts.slice(i, i + BATCH).map((t) => t.slice(0, MAX_CHARS) || ' ');
+        out.push(...(await request(batch)));
+      }
+      return out;
+    },
+  };
+}
+
+/** Cosine similarity of two vectors of the same length. @param {number[]} a @param {number[]} b */
+export function cosine(a, b) {
+  let dot = 0;
+  let x = 0;
+  let y = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    x += a[i] * a[i];
+    y += b[i] * b[i];
+  }
+  return x && y ? dot / Math.sqrt(x * y) : 0;
+}

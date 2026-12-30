@@ -3,6 +3,9 @@
 // Config comes from the environment, so no other code needs to know which machine it runs on:
 //   BLIPS_PORT  port to listen on (default 8787)
 //   BLIPS_DB    SQLite file, kept outside the repo (default ~/.blips/blips.db)
+//   BLIPS_VAULT Obsidian vault whose notes/ are indexed for related items, read only (default ~/Documents/vault)
+//   BLIPS_SCAN_MS  how often the vault is scanned again, in ms (default 600000, 10 minutes)
+// Embedding settings are in embeddings.js.
 
 import { mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -14,10 +17,14 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { parseBlip, setup, sync } from './blips.js';
 import { createCopies } from './copies.js';
+import { createEmbedder } from './embeddings.js';
+import { createIndex } from './related.js';
 
 const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.BLIPS_PORT ?? 8787);
 const DB_PATH = process.env.BLIPS_DB ?? join(homedir(), '.blips', 'blips.db');
+const VAULT = process.env.BLIPS_VAULT ?? join(homedir(), 'Documents', 'vault');
+const SCAN_MS = Number(process.env.BLIPS_SCAN_MS ?? 10 * 60 * 1000);
 
 mkdirSync(dirname(DB_PATH), { recursive: true });
 const db = new DatabaseSync(DB_PATH);
@@ -25,6 +32,8 @@ db.exec('PRAGMA journal_mode = WAL');
 setup(db);
 const copies = createCopies(db);
 copies.resume();
+const index = createIndex(db, copies, createEmbedder(), { vault: VAULT, scanMs: SCAN_MS });
+index.start();
 
 // Only these files are served, so the repo's other files (.git, plans, server/) stay private.
 /** @type {Record<string, string>} */
@@ -68,6 +77,12 @@ app.post('/api/sync', async (c) => {
   const serverId = typeof b.serverId === 'string' ? b.serverId : null;
   const result = sync(db, { serverId, since, blips });
   copies.noteLinks(blips);
+  // Embedding happens later in the background, so it can't slow or fail the sync.
+  try {
+    index.noteBlips(blips);
+  } catch (err) {
+    console.error('index: could not queue blips', err);
+  }
   // Every copy's status, not only those of the blips returned: the list is small and the app
   // replaces its copy of it whole. Kept out of the blips, see copies.js.
   return c.json({ ...result, copies: copies.statuses() });
@@ -95,6 +110,29 @@ app.post('/api/copy/:id/retry', (c) => {
   if (!info) return c.json({ error: 'no link blip with this id' }, 404);
   return c.json(info);
 });
+
+/** @param {string | undefined} raw @param {number} fallback */
+function limitOf(raw, fallback) {
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? Math.min(n, 50) : fallback;
+}
+
+// Notes and blips closest in meaning to a blip (step 7). `ready: false` while it has no vector yet.
+app.get('/api/related/:id', (c) => c.json(index.related(c.req.param('id'), limitOf(c.req.query('limit'), 5))));
+
+// Blips closest in meaning to the query (step 7b). Notes are left to Obsidian's search.
+app.get('/api/search', async (c) => {
+  const q = (c.req.query('q') ?? '').trim();
+  if (!q) return c.json({ error: 'expected ?q=' }, 400);
+  try {
+    return c.json(await index.search(q.slice(0, 2000), limitOf(c.req.query('limit'), 10)));
+  } catch (err) {
+    return c.json({ ready: false, items: [], error: err instanceof Error ? err.message : String(err) }, 502);
+  }
+});
+
+// Counts, model and the last scan and error, for checking the index.
+app.get('/api/embeddings/status', (c) => c.json(index.status()));
 
 app.get('/:file?', async (c) => {
   const file = c.req.param('file') ?? 'index.html';
