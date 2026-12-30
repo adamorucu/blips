@@ -11,6 +11,8 @@ User=adam
 Group=adam
 WorkingDirectory=/home/adam/blips/server
 ExecStart=/usr/bin/node index.js
+# Only tailscale serve (on the same machine) reaches the server, not other devices on the home Wi-Fi.
+Environment=BLIPS_HOST=127.0.0.1
 Environment=BLIPS_VAULT=/home/adam/vault
 Environment=BLIPS_EMBED_MODEL=bge-m3
 Environment=BLIPS_EMBED_URL_FILE=/home/adam/.blips/embed-url

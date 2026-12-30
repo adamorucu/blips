@@ -19,7 +19,7 @@ Pi: Node server (systemd keeps it running)
 - The Mac is the development machine. The server runs there at `http://localhost`, where service workers work without HTTPS. The Mac can't run Tailscale (work laptop), so the phone only ever talks to the Pi.
 - The Mac reaches the Pi over the home network. That's enough for deploying, copying lessons, and pulling backups.
 - Stack: Node, built-in `node:sqlite`, Hono. Plain JS with `// @ts-check`, like the app. Code lives in `server/`.
-- Access: Tailscale decides who can reach the Pi. A token in a header is checked as well, which the Shortcut also uses.
+- Access: Tailscale decides who can reach the Pi. No token for now (see step 10).
 - Not planned: bump to Mac (send to Obsidian covers it) and reading Things.
 
 ## Stage A: build on the Mac
@@ -32,7 +32,7 @@ Pi: Node server (systemd keeps it running)
 - The app sends its changed blips to the server and gets back blips changed since its last sync. Whole blips are matched by `id`, newest `updatedAt` wins, and `entries` are merged by their `at` timestamp so an entry added on two devices is never lost. `deletedAt`, `archivedAt` and the others travel like any other field.
 - The app syncs on open, after each change, and when it comes back online. It keeps working offline, as now.
 - Done when: two browser profiles on the Mac, standing in for two devices, see each other's blips and entries, including changes made while the server was stopped.
-- How it's built: the server stores each blip whole as JSON with a change number that goes up by one on every write, and the app asks for everything after the last number it saw. The app keeps a `pending` list of changed blip ids in IndexedDB, cleared once the server confirms. The token waits for step 10.
+- How it's built: the server stores each blip whole as JSON with a change number that goes up by one on every write, and the app asks for everything after the last number it saw. The app keeps a `pending` list of changed blip ids in IndexedDB, cleared once the server confirms.
 - Deleted entries (step 6c): each entry gets an optional `deletedAt`. A deleted entry stays in `entries` and is hidden everywhere (card, All, Obsidian export). When merging, an entry deleted on either side stays deleted. Without this, a device that still has the entry would add it back on the next sync. Build this as part of step 6, because the merge (`server/blips.js`, by `at` and text) is being written now.
 
 ## Stage B: features, built on the Mac (any order)
@@ -115,22 +115,23 @@ Setup, in order:
 - Code: clone the public repo (`https://github.com/adamorucu/blips.git`) and run `npm install` in `server/`. npm reports 3 high vulnerabilities, all from `domutils` under `linkedom` (CPU use or a crash on very deeply nested pages, no code execution). Don't run `npm audit fix --force`, because it downgrades `linkedom` to 0.0.2 and breaks readable copies. Give the copy job a time limit, so a bad page only fails its own copy.
 - systemd: a unit that runs `node index.js` in the clone's `server/` as `adam`, with `BLIPS_VAULT`, `BLIPS_LESSONS` and the embedding settings below, and restarts turned on.
 - HTTPS: `tailscale serve --bg 8787`. Serve is now turned on for the tailnet.
+- Access: no token for now. The server listens only on 127.0.0.1 (`BLIPS_HOST`), so the only way in is `tailscale serve`, which only devices on the tailnet can reach. Add a token if something outside the tailnet ever needs access.
 - Vault: a read-only git clone of `adamorucu/vault` (private) with a deploy key that has no write access, `--depth 1` (the full `.git` is 376 MB), pulled on a timer. The Mac's obsidian-git now pushes automatically. The Pi doesn't need Obsidian or Obsidian Sync. Lessons: `Learning Telecoms` is not a git repo, so the Mac copies `published/` to the Pi with rsync.
 - Embeddings: Ollama with `bge-m3`, the same model as AIGW on the Mac. Ollama's install script adds a systemd service. `server/embeddings.js` works with it unchanged: the URL file holds `http://localhost:11434/v1/embeddings`, the key file holds any word, and `BLIPS_EMBED_MODEL=bge-m3`. Ollama's build may give different vectors from AIGW's, so the Pi embeds everything again.
 - Embedding speed on the Pi (CPU only): a short query takes 0.4 s once the model is loaded. Loading takes 25 to 45 s, and Ollama unloads the model after 5 idle minutes. We keep that default (no `OLLAMA_KEEP_ALIVE`), because the wait doesn't matter much. So the first search by meaning after an idle spell hits the 5 s timeout and shows only text matches, and a search half a minute later works. A 20,000-character text took 94 s. At that rate the first scan of the 279 notes (332,000 characters) takes about 25 minutes.
 - Code change for the Pi: the embedding batch size (32) and timeout (60 s) come from config, because a batch of long notes takes longer than 60 s on the Pi. Ollama runs bge-m3 with a 4096-token context, against about 8k on AIGW, so set the context to 8192 or the ends of the longest notes are left out. Only a few notes are that long (90% are under 2,000 characters).
-- Claude: see the open question below.
+- Claude: off on the Pi for now (Adam, 30 Dec). With no key, `/api/chat` answers 503 and the chat sheet shows the error. Step 9b (apps) comes after the move.
 - sqlite3: `sudo apt install sqlite3`, for the backup only. The server uses Node's built-in SQLite.
 
 Then:
-- Move the data: export from the GitHub Pages app, install the app from the Pi address, import. Import writes to IndexedDB, and sync uploads it. The Pi address has its own empty IndexedDB, so nothing shows until the import.
+- Data: the Pi starts empty. The blips so far were tests and are not moved (Adam, 30 Dec). Install the app from the Pi address and import the Things export (`~/.blips/things/`: `node dump.mjs && node build.mjs`). Import writes to IndexedDB, and sync uploads it.
 - Readable copies: before the Pi fetches pages, block links to private and local addresses (192.168.x, 10.x, 127.x, the Pi itself), checked after each redirect. On the Mac this doesn't matter, but on the Pi a saved link could otherwise read pages from the home network.
 - Nightly backup: copy the SQLite file with `sqlite3 .backup` on the Pi, and the Mac pulls the copy over the home network when it's on.
-- Done when: the phone uses the Pi app, the blips are in the Pi's database, related items and lessons work on the phone, the app opens in airplane mode, and a backup file exists on the Mac.
-- Needs Adam: approving installs on the Pi (sudo), the vault deploy key on GitHub, and a Claude key. Adam can reach the Pi from the phone over Tailscale and SSH, also away from home. T3 Connect couldn't link the Pi, because "Linked environments" is off in its T3 and doesn't appear in its settings.
+- Done when: the phone uses the Pi app, the blips are in the Pi's database, related items work on the phone, the app opens in airplane mode, and a backup file exists on the Mac.
+- Needs Adam: approving installs on the Pi (sudo), and the vault deploy key on GitHub. Adam can reach the Pi from the phone over Tailscale and SSH, also away from home. T3 Connect couldn't link the Pi, because "Linked environments" is off in its T3 and doesn't appear in its settings.
 
 ### Step 11: capture Shortcut
-- `POST /api/capture` with the token creates a blip. An iOS Shortcut, also in the share sheet, asks for text (or takes the shared text or URL) and sends it. For a thought it asks only for the text: no type menu.
+- `POST /api/capture` creates a blip. The phone reaches it over Tailscale, so no token (step 10). An iOS Shortcut, also in the share sheet, asks for text (or takes the shared text or URL) and sends it. For a thought it asks only for the text: no type menu.
 - If the Pi can't be reached, the text goes to Apple Reminders, which Things picks up anyway, and the notification says so. Check first whether a Shortcut can carry on after "Get Contents of URL" fails. If it can't, flip the order: add the reminder first, send to the Pi, and delete the reminder when the send succeeds.
 - For a URL, the Shortcut asks the same things as the save sheet in step 6b (optional reason, Read soon or Just in case), and the server runs the same duplicate check. On a duplicate it adds the reason as an entry to the first blip and says so in its reply.
 - Done when: sharing from Safari creates a blip that appears in the feed.

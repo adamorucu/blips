@@ -2,6 +2,7 @@
 // Blips server: serves the app files and the API from one address.
 // Config comes from the environment, so no other code needs to know which machine it runs on:
 //   BLIPS_PORT  port to listen on (default 8787)
+//   BLIPS_HOST  address to listen on (default all). The Pi uses 127.0.0.1, so only `tailscale serve` reaches it.
 //   BLIPS_DB    SQLite file, kept outside the repo (default ~/.blips/blips.db)
 //   BLIPS_VAULT Obsidian vault whose notes/ are indexed for related items, read only (default ~/Documents/vault)
 //   BLIPS_SCAN_MS  how often the vault is scanned again, in ms (default 600000, 10 minutes)
@@ -225,6 +226,7 @@ app.get('/:file?', async (c) => {
   return c.body(body, 200, { 'Content-Type': type, 'Cache-Control': 'no-cache' });
 });
 
-serve({ fetch: app.fetch, port: PORT }, (info) => {
+const HOST = process.env.BLIPS_HOST || undefined;
+serve({ fetch: app.fetch, port: PORT, hostname: HOST }, (info) => {
   console.log(`Blips server on http://localhost:${info.port}, database ${DB_PATH}`);
 });
