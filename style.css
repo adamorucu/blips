@@ -232,3 +232,14 @@ body.typing .app { padding-bottom: 10px; }
 
 /* Just in case, above Archive in the snooze sheet */
 .opt.arch.jic { margin-bottom: 8px; }
+
+/* Search at the top of All. 16px text, so iOS doesn't zoom in on focus. */
+.search { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; padding: 0 6px 0 14px; height: 44px;
+          border-radius: 16px; background: var(--card); box-shadow: 0 1px 4px var(--shadow); color: var(--muted-foreground); }
+.search svg { flex: none; }
+.search input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: transparent; color: var(--foreground);
+                font: inherit; font-size: 16px; padding: 0; -webkit-appearance: none; appearance: none; }
+.search input::placeholder { color: var(--muted-foreground); }
+.search input::-webkit-search-cancel-button, .search input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
+.search .clear { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; color: var(--muted-foreground); }
+.search.off { opacity: .4; }

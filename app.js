@@ -208,6 +208,31 @@ function blipTitle(b) {
 }
 
 /**
+ * Lower case without accents, so "Cafe" finds "café". NFD splits é into e and a combining mark.
+ * @param {string} s
+ */
+function foldText(s) {
+  return s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+}
+
+/**
+ * Whether every word of the search appears somewhere in the blip: its text, the title shown for it,
+ * the link URL or a visible entry. Deleted entries don't count.
+ * @param {Blip} b
+ * @param {string[]} words  already folded
+ */
+function matchesSearch(b, words) {
+  const parts = [b.text, blipTitle(b), b.link?.url ?? '', ...visibleEntries(b).map((e) => e.text)];
+  const hay = foldText(parts.join('\n'));
+  return words.every((w) => hay.includes(w));
+}
+
+/** The folded words typed in All's search field, empty when there is no search. */
+function searchWords() {
+  return foldText(ui.search.value).split(/\s+/).filter(Boolean);
+}
+
+/**
  * The saved blip with the same link, oldest first, compared after removing tracking parameters.
  * Also matches the URL a redirect ended at, once the server has followed it.
  * @param {string} url
@@ -380,6 +405,9 @@ const ui = {
   obsidian: el('obsidian', HTMLAnchorElement),
   undo: el('undo', HTMLButtonElement),
   list: el('list', HTMLDivElement),
+  searchBox: el('search-box', HTMLDivElement),
+  search: el('search', HTMLInputElement),
+  searchClear: el('search-clear', HTMLButtonElement),
   dlg: el('dlg', HTMLDivElement),
   dlgText: el('dlg-text', HTMLParagraphElement),
   dlgDelete: el('dlg-delete', HTMLButtonElement),
@@ -885,6 +913,10 @@ function renderSelect() {
   ui.topSelect.hidden = !on;
   ui.topMain.hidden = on;
   ui.list.classList.toggle('selecting', on);
+  // The search stays as it is while choosing, so the ticks apply to the blips on screen.
+  ui.search.disabled = on;
+  ui.searchClear.disabled = on;
+  ui.searchBox.classList.toggle('off', on);
   const n = selected?.size ?? 0;
   ui.selectCount.textContent = n === 0 ? 'Select blips' : `${n} selected`;
   ui.deleteBtn.disabled = n === 0;
@@ -932,7 +964,11 @@ async function deleteSelected() {
 
 function renderAll() {
   const now = Date.now();
-  const sorted = blips.filter((b) => !b.deletedAt).sort((a, b) => b.createdAt - a.createdAt);
+  const words = searchWords();
+  ui.searchClear.hidden = ui.search.value === '';
+  const sorted = blips
+    .filter((b) => !b.deletedAt && (words.length === 0 || matchesSearch(b, words)))
+    .sort((a, b) => b.createdAt - a.createdAt);
   const nodes = sorted.map((b) => {
     const item = document.createElement('div');
     item.className = 'item';
@@ -963,7 +999,7 @@ function renderAll() {
   if (nodes.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'list-empty';
-    empty.textContent = 'No blips yet.';
+    empty.textContent = words.length > 0 ? 'No blips match' : 'No blips yet.';
     nodes.push(empty);
   }
   ui.list.replaceChildren(...nodes);
@@ -980,6 +1016,9 @@ function showTab(next, { keepSheet = false } = {}) {
   selected = null;
   ui.topSelect.hidden = true;
   ui.list.classList.remove('selecting');
+  ui.search.disabled = false;
+  ui.searchClear.disabled = false;
+  ui.searchBox.classList.remove('off');
   detailId = null;
   ui.topDetail.hidden = true;
   ui.metaMain.append(ui.cardMeta);
@@ -1569,8 +1608,29 @@ function showSynced(stored) {
 // ---------- Wiring ----------
 
 for (const b of ui.tabs) {
-  b.addEventListener('click', () => showTab(b.dataset.tab === 'all' ? 'all' : 'feed'));
+  b.addEventListener('click', () => {
+    const next = b.dataset.tab === 'all' ? 'all' : 'feed';
+    // A search lasts while All is open, and through opening a blip and coming Back, but not past leaving the tab.
+    if (next !== tab) ui.search.value = '';
+    showTab(next);
+  });
 }
+ui.search.addEventListener('input', () => {
+  renderAll();
+  ui.list.scrollTop = 0;
+});
+ui.search.addEventListener('keydown', (e) => {
+  // The results are already on screen, so Search on the keyboard only closes it.
+  if (e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault();
+    ui.search.blur();
+  }
+});
+ui.searchClear.addEventListener('click', () => {
+  ui.search.value = '';
+  renderAll();
+  ui.list.scrollTop = 0;
+});
 ui.plus.addEventListener('click', openNew);
 ui.cancel.addEventListener('click', closeNew);
 ui.save.addEventListener('click', saveNew);
