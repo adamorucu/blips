@@ -107,6 +107,7 @@ No server needed beyond the `deletedAt` on entries from step 6.
 - Vault: a read-only git clone of `adamorucu/vault`, pulled on a timer. Lessons: `Learning Telecoms` is not a git repo, so the Mac copies `published/` to the Pi with rsync.
 - Embeddings and Claude: settle the open questions below first. If the Pi uses a different embedding model from the Mac, re-embed everything on the Pi.
 - Move the data: export from the GitHub Pages app, install the app from the Pi address, import. Import writes to IndexedDB, and sync uploads it.
+- Readable copies: before the Pi fetches pages, block links to private and local addresses (192.168.x, 10.x, 127.x, the Pi itself), checked after each redirect. On the Mac this doesn't matter, but on the Pi a saved link could otherwise read pages from the home network.
 - Nightly backup: copy the SQLite file with `sqlite3 .backup` on the Pi, and the Mac pulls the copy over the home network when it's on.
 - Done when: the phone uses the Pi app, the blips are in the Pi's database, related items and lessons work on the phone, the app opens in airplane mode, and a backup file exists on the Mac.
 - Needs Adam: Pi access, the Tailscale account, approving installs on the Pi.

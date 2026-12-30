@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { parseBlip, setup, sync } from './blips.js';
+import { createCopies } from './copies.js';
 
 const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.BLIPS_PORT ?? 8787);
@@ -22,6 +23,8 @@ mkdirSync(dirname(DB_PATH), { recursive: true });
 const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL');
 setup(db);
+const copies = createCopies(db);
+copies.resume();
 
 // Only these files are served, so the repo's other files (.git, plans, server/) stay private.
 /** @type {Record<string, string>} */
@@ -32,6 +35,7 @@ const APP_FILES = {
   'sw.js': 'text/javascript; charset=utf-8',
   'manifest.json': 'application/manifest+json',
   'icon.png': 'image/png',
+  'links.js': 'text/javascript; charset=utf-8',
 };
 
 const app = new Hono();
@@ -62,7 +66,34 @@ app.post('/api/sync', async (c) => {
     blips.push(blip);
   }
   const serverId = typeof b.serverId === 'string' ? b.serverId : null;
-  return c.json(sync(db, { serverId, since, blips }));
+  const result = sync(db, { serverId, since, blips });
+  copies.noteLinks(blips);
+  // Every copy's status, not only those of the blips returned: the list is small and the app
+  // replaces its copy of it whole. Kept out of the blips, see copies.js.
+  return c.json({ ...result, copies: copies.statuses() });
+});
+
+// The readable copy of a link blip. No scripts can run in it, and it can't reach the app's storage.
+const COPY_CSP =
+  "default-src 'none'; img-src * data:; media-src *; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; " +
+  "frame-ancestors 'none'; sandbox allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation";
+app.get('/api/copy/:id', (c) => {
+  const html = copies.page(c.req.param('id'));
+  if (html === null) return c.text('No copy saved for this blip.', 404);
+  return c.body(html, 200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Security-Policy': COPY_CSP,
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cache-Control': 'no-cache',
+  });
+});
+
+// Downloads a copy again, for one that failed. No button in the app yet.
+app.post('/api/copy/:id/retry', (c) => {
+  const info = copies.retry(c.req.param('id'));
+  if (!info) return c.json({ error: 'no link blip with this id' }, 404);
+  return c.json(info);
 });
 
 app.get('/:file?', async (c) => {

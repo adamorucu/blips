@@ -1,5 +1,7 @@
 // @ts-check
 
+import { hostOf, isUrl, normaliseUrl } from './links.js';
+
 /**
  * A note added to a blip later. Used from step 1.
  * @typedef {Object} Entry
@@ -22,6 +24,24 @@
  * @property {number | null} archivedAt
  * @property {number | null} sentToObsidianAt
  * @property {number | null} deletedAt  hidden everywhere, but kept so a backup or sync can carry the delete
+ * @property {Link | null} link  set for a link blip
+ * @property {number | null} justInCaseAt  out of the random feed; still in All
+ */
+
+/**
+ * @typedef {Object} Link
+ * @property {string} url  as saved, with any tracking parameters
+ * @property {string | null} title  when the share passed one
+ */
+
+/**
+ * The server's readable copy of a link blip. Comes with each sync reply and is kept out of the blip,
+ * so the server never writes into a blip (see server/copies.js).
+ * @typedef {Object} CopyInfo
+ * @property {'pending' | 'saved' | 'failed'} status
+ * @property {string} [reason]  why it failed
+ * @property {string} [title]  the page's title
+ * @property {string} [finalUrl]  after redirects
  */
 
 /** @typedef {'feed' | 'all'} Tab */
@@ -33,7 +53,7 @@ const DB_NAME = 'blips';
 const STORE = 'blips';
 /** Blips changed here and not yet confirmed by the server: `{ id, updatedAt }`. */
 const PENDING = 'pending';
-/** One record, `sync`: the server id and the last change number seen. */
+/** Records `sync` (the server id and the last change number seen) and `copies` (the copy statuses). */
 const META = 'meta';
 
 /** @type {Promise<IDBDatabase>} */
@@ -121,13 +141,17 @@ let selected = null;
 let openRow = null;
 /** The entry the delete dialog asks about. @type {{ id: string, at: number, text: string } | null} */
 let pendingDelete = null;
+/** Copy statuses by blip id, from the last sync. Empty without a server. @type {Map<string, CopyInfo>} */
+let copies = new Map();
 
 /**
  * @param {Blip} b
  * @param {number} now
  */
 function inFeed(b, now) {
-  return !b.deletedAt && !b.archivedAt && !b.sentToObsidianAt && !(b.snoozedUntil && b.snoozedUntil > now);
+  return (
+    !b.deletedAt && !b.archivedAt && !b.sentToObsidianAt && !b.justInCaseAt && !(b.snoozedUntil && b.snoozedUntil > now)
+  );
 }
 
 /**
@@ -167,8 +191,38 @@ function newBlip(text) {
     archivedAt: null,
     sentToObsidianAt: null,
     deletedAt: null,
+    link: null,
+    justInCaseAt: null,
   };
   return blip;
+}
+
+/**
+ * What a blip is called on screen. A link saved without a title shows the page's title once the
+ * server has read it. Display only: the blip itself keeps the URL as its text.
+ * @param {Blip} b
+ */
+function blipTitle(b) {
+  if (b.link && b.text === b.link.url) return copies.get(b.id)?.title ?? b.link.title ?? b.text;
+  return b.text;
+}
+
+/**
+ * The saved blip with the same link, oldest first, compared after removing tracking parameters.
+ * Also matches the URL a redirect ended at, once the server has followed it.
+ * @param {string} url
+ * @returns {Blip | undefined}
+ */
+function findSameLink(url) {
+  const key = normaliseUrl(url);
+  if (!key) return undefined;
+  return blips
+    .filter((b) => {
+      if (b.deletedAt || !b.link) return false;
+      const final = copies.get(b.id)?.finalUrl;
+      return normaliseUrl(b.link.url) === key || (!!final && normaliseUrl(final) === key);
+    })
+    .sort((a, b) => a.createdAt - b.createdAt)[0];
 }
 
 // ---------- Dates ----------
@@ -239,7 +293,9 @@ function noteTitle(text) {
  */
 function noteContent(blip) {
   const lines = [];
-  if (noteTitle(blip.text) !== blip.text.trim()) lines.push(blip.text.trim(), '');
+  const title = blipTitle(blip).trim();
+  if (noteTitle(title) !== title && title !== blip.link?.url) lines.push(title, '');
+  if (blip.link) lines.push(blip.link.url, '');
   for (const entry of visibleEntries(blip)) {
     const date = new Date(entry.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
     // Indent later lines so a multi-line entry stays one list item.
@@ -250,7 +306,7 @@ function noteContent(blip) {
 
 /** @param {Blip} blip */
 function obsidianUrl(blip) {
-  const file = `+inbox/${noteTitle(blip.text)}`;
+  const file = `+inbox/${noteTitle(blipTitle(blip))}`;
   return `obsidian://new?vault=${encodeURIComponent(VAULT)}&file=${encodeURIComponent(file)}&content=${encodeURIComponent(noteContent(blip))}`;
 }
 
@@ -291,6 +347,10 @@ const ui = {
   card: el('card', HTMLDivElement),
   cardText: el('card-text', HTMLDivElement),
   cardEntries: el('card-entries', HTMLDivElement),
+  cardLink: el('card-link', HTMLDivElement),
+  cardHost: el('card-host', HTMLElement),
+  readCopy: el('read-copy', HTMLAnchorElement),
+  original: el('original', HTMLAnchorElement),
   cardMeta: el('card-meta', HTMLDivElement),
   metaMain: el('meta-main', HTMLDivElement),
   backup: el('backup', HTMLButtonElement),
@@ -312,6 +372,9 @@ const ui = {
   sheet: el('sheet', HTMLDivElement),
   snoozeOpts: /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[data-snooze]')]),
   archive: el('archive', HTMLButtonElement),
+  jic: el('jic', HTMLButtonElement),
+  jicLabel: el('jic-label', HTMLSpanElement),
+  jicSub: el('jic-sub', HTMLSpanElement),
   toast: el('toast', HTMLDivElement),
   toastText: el('toast-text', HTMLSpanElement),
   obsidian: el('obsidian', HTMLAnchorElement),
@@ -322,6 +385,21 @@ const ui = {
   dlgDelete: el('dlg-delete', HTMLButtonElement),
   dlgCancel: el('dlg-cancel', HTMLButtonElement),
   newText: el('new-text', HTMLTextAreaElement),
+  newTitle: el('new-title', HTMLDivElement),
+  newPlain: el('new-plain', HTMLDivElement),
+  newLink: el('new-link', HTMLDivElement),
+  linkTitle: el('link-title', HTMLElement),
+  linkUrl: el('link-url', HTMLElement),
+  linkWhy: el('link-why', HTMLTextAreaElement),
+  modes: /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[data-mode]')]),
+  newDup: el('new-dup', HTMLDivElement),
+  dupTitle: el('dup-title', HTMLElement),
+  dupSub: el('dup-sub', HTMLElement),
+  dupEntry: el('dup-entry', HTMLDivElement),
+  dupWhy: el('dup-why', HTMLTextAreaElement),
+  dupBtns: el('dup-btns', HTMLDivElement),
+  dupAdd: el('dup-add', HTMLButtonElement),
+  dupSeparate: el('dup-separate', HTMLButtonElement),
   tabs: /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[data-tab]')]),
 };
 
@@ -342,7 +420,8 @@ function renderFeed() {
   ui.card.classList.toggle('empty', !blip);
   openRow = null;
   if (blip) {
-    ui.cardText.textContent = blip.text;
+    ui.cardText.textContent = blipTitle(blip);
+    renderCardLink(blip);
     ui.cardEntries.replaceChildren(
       ...visibleEntries(blip).map((entry) => {
         // Each entry sits in a row that can be swiped left to show Delete.
@@ -365,10 +444,12 @@ function renderFeed() {
     let meta = `captured ${shortDate(blip.createdAt)}\nseen ${blip.seenCount}\u00d7`;
     if (blip.sentToObsidianAt) meta += ' \u00b7 in Obsidian';
     else if (blip.archivedAt) meta += ' \u00b7 archived';
+    else if (blip.justInCaseAt) meta += ' \u00b7 just in case';
     else if (blip.snoozedUntil && blip.snoozedUntil > Date.now()) meta += ` \u00b7 \u263e ${shortDate(blip.snoozedUntil)}`;
     ui.cardMeta.textContent = meta;
   } else {
     ui.cardText.textContent = blips.length ? 'Nothing in the feed right now.' : 'No blips yet. Tap + to add one.';
+    ui.cardLink.hidden = true;
     ui.cardEntries.replaceChildren();
     ui.cardMeta.textContent = '';
   }
@@ -379,6 +460,24 @@ function renderFeed() {
   // Kept up to date on every render, so the tap itself follows the link.
   if (blip) ui.obsidian.href = obsidianUrl(blip);
   else ui.obsidian.removeAttribute('href');
+}
+
+/**
+ * The link box under the title: the host, Original always, and Read copy once the server has a copy.
+ * Without a server there are no copy statuses, so Read copy never shows.
+ * @param {Blip} blip
+ */
+function renderCardLink(blip) {
+  const link = blip.link;
+  ui.cardLink.hidden = !link;
+  if (!link) return;
+  const safe = isUrl(link.url);
+  ui.cardHost.textContent = hostOf(link.url);
+  if (safe) ui.original.href = safe;
+  else ui.original.removeAttribute('href');
+  const saved = copies.get(blip.id)?.status === 'saved';
+  ui.readCopy.hidden = !saved;
+  if (saved) ui.readCopy.href = `./api/copy/${encodeURIComponent(blip.id)}`;
 }
 
 // ---------- Entry composer ----------
@@ -479,6 +578,10 @@ function openSheet() {
   ui.sheetTitle.textContent = sent ? 'In Obsidian' : archived ? 'Archived' : 'Snooze until…';
   for (const opt of ui.snoozeOpts) opt.hidden = archived;
   ui.archive.hidden = archived;
+  // Just in case sits above Archive. On a Just in case blip it takes the blip back to the feed.
+  ui.jic.hidden = archived;
+  ui.jicLabel.textContent = blip.justInCaseAt ? 'Back to feed' : 'Just in case';
+  ui.jicSub.textContent = blip.justInCaseAt ? 'leave Just in case' : 'when relevant';
   const sep = ui.sheet.querySelector('.sep');
   if (sep instanceof HTMLElement) sep.hidden = archived;
   for (const opt of ui.snoozeOpts) {
@@ -664,8 +767,8 @@ async function restore() {
 }
 
 /**
- * The last archive or send from the feed, or delete from All, which Undo reverts.
- * @typedef {'archivedAt' | 'sentToObsidianAt' | 'deletedAt'} UndoField
+ * The last archive, Just in case or send from the feed, or delete from All, which Undo reverts.
+ * @typedef {'archivedAt' | 'sentToObsidianAt' | 'deletedAt' | 'justInCaseAt'} UndoField
  * @type {{ ids: string[], field: UndoField } | null}
  */
 let undoChange = null;
@@ -686,7 +789,13 @@ function showUndo(ids, field) {
   clearTimeout(undoTimer);
   undoChange = { ids, field };
   ui.toastText.textContent =
-    field === 'archivedAt' ? 'Archived' : field === 'sentToObsidianAt' ? 'Sent to Obsidian' : `Deleted ${ids.length}`;
+    field === 'archivedAt'
+      ? 'Archived'
+      : field === 'justInCaseAt'
+        ? 'Just in case'
+        : field === 'sentToObsidianAt'
+          ? 'Sent to Obsidian'
+          : `Deleted ${ids.length}`;
   // The message floats over the card in the feed and over the list in All.
   (field === 'deletedAt' ? ui.toastAll : ui.toastFeed).append(ui.toast);
   ui.toast.hidden = false;
@@ -706,6 +815,26 @@ async function archive() {
   }
   showNext(updated.id);
   showUndo([updated.id], 'archivedAt');
+}
+
+/** Takes the blip out of the feed into Just in case, or back to the feed if it is there already. */
+async function toggleJustInCase() {
+  const blip = currentBlip();
+  closeSheet();
+  if (!blip) return;
+  if (blip.justInCaseAt) {
+    if (await updateBlip(blip, { justInCaseAt: null })) renderFeed();
+    return;
+  }
+  const updated = await updateBlip(blip, { justInCaseAt: Date.now() });
+  if (!updated) return;
+  if (detailId) {
+    // Opened from All: stay on the blip, as Archive does.
+    renderFeed();
+    return;
+  }
+  showNext(updated.id);
+  showUndo([updated.id], 'justInCaseAt');
 }
 
 /** Opens a new note in +inbox, then takes the blip out of the feed. */
@@ -810,7 +939,7 @@ function renderAll() {
     item.dataset.id = b.id;
     const t = document.createElement('div');
     t.className = 't';
-    t.textContent = b.text;
+    t.textContent = blipTitle(b);
     const m = document.createElement('div');
     m.className = 'm';
     const date = document.createElement('span');
@@ -819,6 +948,7 @@ function renderAll() {
     let label = '';
     if (b.sentToObsidianAt) label = '\u25c6 in Obsidian';
     else if (b.archivedAt) label = 'Archived';
+    else if (b.justInCaseAt) label = 'Just in case';
     else if (b.snoozedUntil && b.snoozedUntil > now) label = `\u263e ${shortDate(b.snoozedUntil)}`;
     if (label) {
       const pill = document.createElement('span');
@@ -891,11 +1021,75 @@ function openDetail(id) {
   ui.card.scrollTop = 0;
 }
 
+/**
+ * The link being saved from New blip, or null while it is plain text.
+ * @type {{ url: string, title: string | null, mode: 'soon' | 'jic' } | null}
+ */
+let newLink = null;
+/** The saved blip with the same link, while "Already saved" is showing. @type {Blip | null} */
+let dupOf = null;
+
+/**
+ * New blip has three faces: plain text, the link version, and "Already saved".
+ * @param {'plain' | 'link' | 'dup'} mode
+ */
+function setNewMode(mode) {
+  ui.newPlain.hidden = mode !== 'plain';
+  ui.newLink.hidden = mode !== 'link';
+  ui.newDup.hidden = mode !== 'dup';
+  ui.save.hidden = mode === 'dup';
+  ui.dupBtns.hidden = mode !== 'dup';
+  ui.newTitle.textContent = mode === 'plain' ? 'New blip' : mode === 'link' ? 'Save link' : 'Already saved';
+  ui.save.disabled = mode === 'plain' && ui.newText.value.trim() === '';
+}
+
+/** @param {'soon' | 'jic'} mode */
+function setLinkMode(mode) {
+  if (newLink) newLink.mode = mode;
+  for (const b of ui.modes) {
+    const on = b.dataset.mode === mode;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-checked', String(on));
+  }
+}
+
+/** Turns New blip into the link version. @param {string} url */
+function showLinkScreen(url) {
+  newLink = { url, title: null, mode: 'soon' };
+  ui.linkTitle.textContent = hostOf(url);
+  ui.linkUrl.textContent = url;
+  ui.linkWhy.value = '';
+  setLinkMode('soon');
+  setNewMode('link');
+  // Keeps the keyboard up when it already is, now for the reason.
+  ui.linkWhy.focus();
+}
+
+/** "Already saved": the first blip with this link, and a field for the new reason. @param {Blip} blip */
+function showDuplicate(blip) {
+  dupOf = blip;
+  ui.dupTitle.textContent = blipTitle(blip);
+  const state = blip.sentToObsidianAt
+    ? 'in Obsidian'
+    : blip.archivedAt
+      ? 'archived'
+      : blip.justInCaseAt
+        ? 'just in case'
+        : 'read soon';
+  ui.dupSub.textContent = `${state} \u00b7 saved ${shortDate(blip.createdAt)}`;
+  const first = visibleEntries(blip)[0];
+  ui.dupEntry.textContent = first ? `\u201c${first.text}\u201d` : '';
+  ui.dupWhy.value = ui.linkWhy.value;
+  setNewMode('dup');
+}
+
 function openNew() {
   closeComposer();
   closeSheet();
   ui.newText.value = '';
-  ui.save.disabled = true;
+  newLink = null;
+  dupOf = null;
+  setNewMode('plain');
   ui.topMain.hidden = true;
   ui.viewFeed.hidden = true;
   ui.viewAll.hidden = true;
@@ -906,9 +1100,26 @@ function openNew() {
 }
 
 async function saveNew() {
+  if (newLink) {
+    // Checked here against the blips on this device, so it works offline.
+    const same = findSameLink(newLink.url);
+    if (same) showDuplicate(same);
+    else await saveLink(ui.linkWhy.value);
+    return;
+  }
   const text = ui.newText.value.trim();
   if (!text) return;
-  const blip = newBlip(text);
+  // A typed URL gets the link version first, so Read soon or Just in case can be chosen.
+  const url = isUrl(text);
+  if (url) {
+    showLinkScreen(url);
+    return;
+  }
+  await addNew(newBlip(text));
+}
+
+/** @param {Blip} blip */
+async function addNew(blip) {
   try {
     await saveBlip(blip);
   } catch (err) {
@@ -917,8 +1128,40 @@ async function saveNew() {
   }
   blips.push(blip);
   if (!currentId) currentId = blip.id;
-  ui.newText.blur();
+  closeNew();
+}
+
+function closeNew() {
+  for (const field of [ui.newText, ui.linkWhy, ui.dupWhy]) field.blur();
   showTab(tab);
+}
+
+/** Saves the link as a new blip. The reason, when given, is its first entry. @param {string} why */
+async function saveLink(why) {
+  if (!newLink) return;
+  const now = Date.now();
+  const reason = why.trim();
+  /** @type {Blip} */
+  const blip = {
+    ...newBlip(newLink.title ?? newLink.url),
+    link: { url: newLink.url, title: newLink.title },
+    justInCaseAt: newLink.mode === 'jic' ? now : null,
+    entries: reason ? [{ text: reason, at: now }] : [],
+  };
+  await addNew(blip);
+}
+
+/** Adds the new reason to the blip that already has this link, then opens that blip. */
+async function addToDuplicate() {
+  const blip = dupOf && blips.find((b) => b.id === dupOf?.id);
+  if (!blip) return;
+  const reason = ui.dupWhy.value.trim();
+  if (reason) {
+    const now = Date.now();
+    if (!(await updateBlip(blip, { entries: [...blip.entries, { text: reason, at: now }] }))) return;
+  }
+  closeNew();
+  openDetail(blip.id);
 }
 
 async function next() {
@@ -1023,6 +1266,13 @@ function parseBlip(raw) {
     // deletedAt only when set, so entries without it compare equal to the server's copy.
     entries.push(deletedAt === null ? { text: entry.text, at } : { text: entry.text, at, deletedAt });
   }
+  /** @type {Link | null} */
+  let link = null;
+  if (b.link !== undefined && b.link !== null) {
+    const l = /** @type {Record<string, unknown> | null} */ (typeof b.link === 'object' ? b.link : null);
+    if (!l || typeof l.url !== 'string' || !l.url) return null;
+    link = { url: l.url, title: typeof l.title === 'string' && l.title ? l.title : null };
+  }
   return {
     id: b.id,
     text: b.text,
@@ -1035,6 +1285,8 @@ function parseBlip(raw) {
     archivedAt: num(b.archivedAt),
     sentToObsidianAt: num(b.sentToObsidianAt),
     deletedAt: num(b.deletedAt),
+    link,
+    justInCaseAt: num(b.justInCaseAt),
   };
 }
 
@@ -1156,9 +1408,10 @@ async function readOutbox() {
  * @param {Blip[]} incoming
  * @param {SyncState} state
  * @param {boolean} reset
+ * @param {Record<string, CopyInfo>} copyInfo  stored whole, replacing the last
  * @returns {Promise<Blip[]>}  the blips written
  */
-async function applySync(sent, incoming, state, reset) {
+async function applySync(sent, incoming, state, reset, copyInfo) {
   const db = await dbPromise;
   return new Promise((resolve, reject) => {
     const tx = db.transaction([STORE, PENDING, META], 'readwrite');
@@ -1181,6 +1434,7 @@ async function applySync(sent, incoming, state, reset) {
         written.push(b);
       }
       tx.objectStore(META).put(state, 'sync');
+      tx.objectStore(META).put(copyInfo, 'copies');
     };
     const req = pending.getAll();
     req.onsuccess = () => {
@@ -1210,7 +1464,7 @@ async function runSync() {
     body: JSON.stringify({ serverId: state.serverId, since: state.seq, blips: send }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = /** @type {{ serverId?: unknown, seq?: unknown, blips?: unknown }} */ (await res.json());
+  const data = /** @type {{ serverId?: unknown, seq?: unknown, blips?: unknown, copies?: unknown }} */ (await res.json());
   if (typeof data.serverId !== 'string' || typeof data.seq !== 'number' || !Array.isArray(data.blips)) {
     throw new Error('unexpected reply');
   }
@@ -1221,15 +1475,66 @@ async function runSync() {
     if (!b) throw new Error('broken blip in reply');
     incoming.push(b);
   }
+  const copyInfo = parseCopies(data.copies);
   const reset = data.serverId !== state.serverId;
-  await applySync(send, incoming, { serverId: data.serverId, seq: data.seq }, reset);
+  await applySync(send, incoming, { serverId: data.serverId, seq: data.seq }, reset, copyInfo);
+  const copiesChanged = JSON.stringify(Object.fromEntries(copies)) !== JSON.stringify(copyInfo);
+  copies = new Map(Object.entries(copyInfo));
+  pollCopies();
   // After a reset every local blip is pending, so send them now.
   if (reset) syncAgain = true;
   // Read back from IndexedDB, not only the blips just written: another tab in the same browser
   // shares this database and may already have stored them, so this sync got nothing new.
   const stored = await loadBlips();
   const known = new Map(blips.map((b) => [b.id, JSON.stringify(b)]));
-  if (stored.length !== known.size || stored.some((b) => known.get(b.id) !== JSON.stringify(b))) showSynced(stored);
+  if (copiesChanged || stored.length !== known.size || stored.some((b) => known.get(b.id) !== JSON.stringify(b))) {
+    showSynced(stored);
+  }
+}
+
+/**
+ * Checks the copy statuses from a sync reply. Anything malformed is left out.
+ * @param {unknown} raw
+ * @returns {Record<string, CopyInfo>}
+ */
+function parseCopies(raw) {
+  /** @type {Record<string, CopyInfo>} */
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [id, v] of Object.entries(raw)) {
+    const c = /** @type {Record<string, unknown> | null} */ (v && typeof v === 'object' ? v : null);
+    if (!c || (c.status !== 'pending' && c.status !== 'saved' && c.status !== 'failed')) continue;
+    /** @type {CopyInfo} */
+    const info = { status: c.status };
+    if (typeof c.reason === 'string') info.reason = c.reason;
+    if (typeof c.title === 'string') info.title = c.title;
+    if (typeof c.finalUrl === 'string') info.finalUrl = c.finalUrl;
+    out[id] = info;
+  }
+  return out;
+}
+
+/** @type {ReturnType<typeof setTimeout> | undefined} */
+let copyTimer;
+/** While the server is still downloading a copy, sync again shortly, so Read copy appears without a reload. */
+function pollCopies() {
+  clearTimeout(copyTimer);
+  if (![...copies.values()].some((c) => c.status === 'pending')) return;
+  copyTimer = setTimeout(() => {
+    if (document.visibilityState === 'visible') requestSync();
+  }, 10000);
+}
+
+/** The copy statuses from the last sync, so Read copy and the redirect check work after a reload. */
+async function loadCopies() {
+  const db = await dbPromise;
+  /** @type {Record<string, CopyInfo> | undefined} */
+  const stored = await new Promise((resolve, reject) => {
+    const req = db.transaction(META).objectStore(META).get('copies');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  copies = new Map(Object.entries(parseCopies(stored)));
 }
 
 /**
@@ -1267,19 +1572,26 @@ for (const b of ui.tabs) {
   b.addEventListener('click', () => showTab(b.dataset.tab === 'all' ? 'all' : 'feed'));
 }
 ui.plus.addEventListener('click', openNew);
-ui.cancel.addEventListener('click', () => {
-  ui.newText.blur();
-  showTab(tab);
-});
+ui.cancel.addEventListener('click', closeNew);
 ui.save.addEventListener('click', saveNew);
-ui.newText.addEventListener('input', () => {
+ui.newText.addEventListener('input', (e) => {
   ui.save.disabled = ui.newText.value.trim() === '';
+  // Pasting a URL on its own turns the screen into the link version. Typing one waits for Save.
+  const kind = e instanceof InputEvent ? e.inputType : '';
+  if (kind !== 'insertFromPaste' && kind !== 'insertFromDrop') return;
+  const url = isUrl(ui.newText.value);
+  if (url) showLinkScreen(url);
 });
 // The keyboard covers the home-indicator gap, so the Save pill can sit closer to it, as the composer does.
-ui.newText.addEventListener('focus', () => document.body.classList.add('typing'));
-ui.newText.addEventListener('blur', () => {
-  if (ui.composer.hidden) document.body.classList.remove('typing');
-});
+for (const field of [ui.newText, ui.linkWhy, ui.dupWhy]) {
+  field.addEventListener('focus', () => document.body.classList.add('typing'));
+  field.addEventListener('blur', () => {
+    if (ui.composer.hidden) document.body.classList.remove('typing');
+  });
+}
+for (const b of ui.modes) b.addEventListener('click', () => setLinkMode(b.dataset.mode === 'jic' ? 'jic' : 'soon'));
+ui.dupAdd.addEventListener('click', addToDuplicate);
+ui.dupSeparate.addEventListener('click', () => saveLink(ui.dupWhy.value));
 ui.newText.addEventListener('keydown', (e) => {
   // A blip is one line of text (it becomes a note title in step 3), so Enter saves.
   if (e.key === 'Enter' && !e.isComposing) {
@@ -1314,6 +1626,7 @@ for (const opt of ui.snoozeOpts) {
   opt.addEventListener('click', () => snooze(/** @type {SnoozeLength} */ (opt.dataset.snooze)));
 }
 ui.archive.addEventListener('click', archive);
+ui.jic.addEventListener('click', toggleJustInCase);
 ui.undo.addEventListener('click', undoLast);
 ui.obsidian.addEventListener('click', sendToObsidian);
 
@@ -1355,6 +1668,7 @@ vv?.addEventListener('scroll', fitViewport);
 async function start() {
   try {
     blips = await loadBlips();
+    await loadCopies();
   } catch (err) {
     alert(`Could not open the database: ${err}`);
   }

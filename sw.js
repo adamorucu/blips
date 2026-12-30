@@ -2,9 +2,9 @@
 /// <reference lib="webworker" />
 
 // Bump this whenever any file in FILES changes, or the phone keeps the old ones.
-const CACHE = 'blips-v16';
+const CACHE = 'blips-v17';
 
-const FILES = ['./', './index.html', './app.js', './style.css', './manifest.json', './icon.png'];
+const FILES = ['./', './index.html', './app.js', './style.css', './manifest.json', './icon.png', './links.js'];
 
 const sw = /** @type {ServiceWorkerGlobalScope} */ (/** @type {unknown} */ (self));
 

@@ -26,6 +26,12 @@ import { randomUUID } from 'node:crypto';
  * @property {number | null} archivedAt
  * @property {number | null} sentToObsidianAt
  * @property {number | null} deletedAt
+ * @property {Link | null} link
+ * @property {number | null} justInCaseAt
+ *
+ * @typedef {Object} Link
+ * @property {string} url
+ * @property {string | null} title
  */
 
 /** @param {DatabaseSync} db */
@@ -67,6 +73,13 @@ export function parseBlip(raw) {
     // deletedAt only when set, so entries without it compare equal to the app's copy.
     entries.push(deletedAt === null ? { text: entry.text, at } : { text: entry.text, at, deletedAt });
   }
+  /** @type {Link | null} */
+  let link = null;
+  if (b.link !== undefined && b.link !== null) {
+    const l = /** @type {Record<string, unknown> | null} */ (typeof b.link === 'object' ? b.link : null);
+    if (!l || typeof l.url !== 'string' || !l.url) return null;
+    link = { url: l.url, title: typeof l.title === 'string' && l.title ? l.title : null };
+  }
   return {
     id: b.id,
     text: b.text,
@@ -79,6 +92,8 @@ export function parseBlip(raw) {
     archivedAt: num(b.archivedAt),
     sentToObsidianAt: num(b.sentToObsidianAt),
     deletedAt: num(b.deletedAt),
+    link,
+    justInCaseAt: num(b.justInCaseAt),
   };
 }
 
@@ -130,7 +145,8 @@ export function sync(db, req) {
     let seq = maxSeq();
     for (const incoming of req.blips) {
       const row = /** @type {{ data: string } | undefined} */ (getOne.get(incoming.id));
-      const merged = row ? mergeBlip(/** @type {Blip} */ (JSON.parse(row.data)), incoming) : incoming;
+      const stored = row ? parseBlip(JSON.parse(row.data)) : null;
+      const merged = stored ? mergeBlip(stored, incoming) : incoming;
       const data = JSON.stringify(merged);
       if (data !== JSON.stringify(incoming)) differ.set(merged.id, merged);
       if (row && row.data === data) continue;
@@ -144,7 +160,8 @@ export function sync(db, req) {
 
   const since = req.serverId === serverId ? req.since : 0;
   const rows = /** @type {{ data: string }[]} */ (db.prepare('SELECT data FROM blips WHERE seq > ? ORDER BY seq').all(since));
-  const blips = rows.map((r) => /** @type {Blip} */ (JSON.parse(r.data)));
+  // parseBlip fills fields added after a row was written, as the app does.
+  const blips = rows.map((r) => /** @type {Blip} */ (parseBlip(JSON.parse(r.data))));
   for (const b of blips) differ.delete(b.id);
   return { serverId, seq: maxSeq(), blips: [...blips, ...differ.values()] };
 }

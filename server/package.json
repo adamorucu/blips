@@ -2,14 +2,18 @@
   "name": "blips-server",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "start": "node index.js",
     "check": "npx -y -p typescript tsc -p jsconfig.json"
   },
   "dependencies": {
     "@hono/node-server": "^2.2.0",
-    "hono": "^5.0.6"
+    "@mozilla/readability": "^0.6.0",
+    "hono": "^5.0.6",
+    "linkedom": "^0.18.15"
   },
   "devDependencies": {
     "@types/node": "^26.6.12"

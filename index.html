@@ -14,7 +14,7 @@
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="stylesheet" href="style.css">
-<script src="app.js" defer></script>
+<script type="module" src="app.js"></script>
 </head>
 <body>
 <div class="app">
@@ -52,13 +52,24 @@
 
   <header class="top" id="top-new" hidden>
     <button type="button" class="textbtn muted" id="cancel">Cancel</button>
-    <div class="title">New blip</div>
+    <div class="title" id="new-title">New blip</div>
     <div></div>
   </header>
 
   <section class="view" id="view-feed">
     <div class="card" id="card">
       <div class="t" id="card-text"></div>
+      <div class="lbox" id="card-link" hidden>
+        <small id="card-host"></small>
+        <div class="lbtns">
+          <a class="lb" id="read-copy" target="_blank" rel="noopener noreferrer" hidden>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>Read copy
+          </a>
+          <a class="lb" id="original" target="_blank" rel="noopener noreferrer">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>Original
+          </a>
+        </div>
+      </div>
       <div class="entries" id="card-entries"></div>
     </div>
     <div class="toast-anchor" id="toast-feed">
@@ -104,11 +115,34 @@
   </section>
 
   <section class="view" id="view-new" hidden>
-    <div class="newcard">
+    <div class="newcard" id="new-plain">
       <textarea id="new-text" rows="4" placeholder="What caught your interest?" enterkeyhint="done" autocomplete="off"></textarea>
+    </div>
+    <!-- The link version of New blip, shown when the text is one URL. -->
+    <div class="newcard linkcard" id="new-link" hidden>
+      <div class="url">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
+        <div><b id="link-title"></b><small id="link-url"></small></div>
+      </div>
+      <textarea class="field" id="link-why" rows="2" placeholder="Why are you saving it? (optional)" autocomplete="off"></textarea>
+      <div class="segw" role="radiogroup" aria-label="When">
+        <button type="button" role="radio" data-mode="soon" class="on" aria-checked="true">Read soon</button>
+        <button type="button" role="radio" data-mode="jic" aria-checked="false">Just in case</button>
+      </div>
+    </div>
+    <!-- Shown instead when the same link is already saved. -->
+    <div class="newcard linkcard" id="new-dup" hidden>
+      <div class="prev"><b id="dup-title"></b><small id="dup-sub"></small><div class="q" id="dup-entry"></div></div>
+      <textarea class="field" id="dup-why" rows="2" placeholder="Why are you saving it again? (optional)" autocomplete="off"></textarea>
     </div>
     <div class="grow"></div>
     <button type="button" class="next primary" id="save" disabled>Save</button>
+    <div class="dupbtns" id="dup-btns" hidden>
+      <button type="button" class="next primary" id="dup-add">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v6a6 6 0 0 0 6 6h6M15 12l3 3-3 3M6 21v-6"/></svg>Add to that blip
+      </button>
+      <button type="button" class="next" id="dup-separate">Save as a separate blip</button>
+    </div>
   </section>
 
   <div class="dim" id="dim" hidden></div>
@@ -120,6 +154,9 @@
     <button type="button" class="opt" data-snooze="week">1 week<span></span></button>
     <button type="button" class="opt" data-snooze="month">1 month<span></span></button>
     <div class="sep"></div>
+    <button type="button" class="opt arch jic" id="jic">
+      <span class="ai"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16M6 20V6h4v14M14 20l-2-13 4-1 3 14"/></svg><span id="jic-label">Just in case</span></span><span id="jic-sub">when relevant</span>
+    </button>
     <button type="button" class="opt arch" id="archive">
       <span class="ai"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/></svg>Archive</span><span>won't come back</span>
     </button>
