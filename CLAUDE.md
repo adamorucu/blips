@@ -18,6 +18,8 @@ Vault note: `~/Documents/vault/projects/active/Blips.md`
 
 ## Data rules
 - Every blip has a stable UUID (`crypto.randomUUID()`), an `updatedAt` timestamp, and is never hard-deleted. Use `deletedAt`, `archivedAt` and `sentToObsidianAt` instead. Sync depends on this: a hard-deleted blip would come back from another device.
+- Every local change goes through `saveBlip` or `saveBlips` in `app.js`, which marks the blip pending so sync sends it. A change written straight to IndexedDB never reaches the server.
+- `parseBlip` exists in both `app.js` and `server/blips.js`. Adding a field means changing both, or the server drops it.
 
 ## Folders
 - `mockup/` holds static design mockups. They are not the app. `mockup/v3-feed.html` is the chosen look.

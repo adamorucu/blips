@@ -32,6 +32,8 @@ Pi: Node server (systemd keeps it running)
 - The app sends its changed blips to the server and gets back blips changed since its last sync. Whole blips are matched by `id`, newest `updatedAt` wins, and `entries` are merged by their `at` timestamp so an entry added on two devices is never lost. `deletedAt`, `archivedAt` and the others travel like any other field.
 - The app syncs on open, after each change, and when it comes back online. It keeps working offline, as now.
 - Done when: two browser profiles on the Mac, standing in for two devices, see each other's blips and entries, including changes made while the server was stopped.
+- How it's built: the server stores each blip whole as JSON with a change number that goes up by one on every write, and the app asks for everything after the last number it saw. The app keeps a `pending` list of changed blip ids in IndexedDB, cleared once the server confirms. The token waits for step 10.
+- Deleted entries (step 6c): each entry gets an optional `deletedAt`. A deleted entry stays in `entries` and is hidden everywhere (card, All, Obsidian export). When merging, an entry deleted on either side stays deleted. Without this, a device that still has the entry would add it back on the next sync. Build this as part of step 6, because the merge (`server/blips.js`, by `at` and text) is being written now.
 
 ## Stage B: features, built on the Mac (any order)
 
@@ -40,9 +42,49 @@ These run only in the Mac's browser until stage C, because the phone can't reach
 - Paths to the vault and the lessons come from config (`BLIPS_VAULT`, `BLIPS_LESSONS`). On the Mac they point straight at `~/Documents/vault` and `~/Documents/Learning Telecoms/published`. On the Pi they point at the git clone and the rsync copy. No other code should know which machine it runs on.
 - Anything that calls an outside API (embeddings, Claude) goes through one module, so the provider can change when the server moves.
 
+Screens for steps 6b and 7 are drawn at the app's real sizes in `mockup/v10-decisions.html`. The chat sheet and swipe to delete are in `mockup/v13-chat-sheet.html` (section 1 option A, section 2, and section 3 without the last screen). `mockup/v12-chat.html` was for choosing and is out of date. Capture is in `mockup/v11-capture.html`, but its type pills and its Save button at the top right are out of date (see step 6a). Earlier mockups (v4 to v9) were for exploring and are out of date where they differ.
+
+### Step 6a: capture screen and the Save button
+No server needed, so this can be built at any time.
+- Save moves from the top right to a full-width pill just above the keyboard, the same size as Next (52px tall, 16px text). Cancel stays at the top left. The title "New blip" stays.
+- This applies to every screen that saves text: New blip and the link version of it (step 6b), where the pill sits under the Read soon / Just in case choice. The entry composer already has its Save button next to the field above the keyboard, so it stays as it is, and so does "Add why" (step 7), which uses the composer.
+- The pill stays above the keyboard through the existing `visualViewport` sizing in `app.js`.
+- Pasting a URL into New blip turns the screen into the link sheet from step 6b. There is no separate "new link" button.
+- No types (idea, question, yearning) for now. Nothing uses them yet. Add them when a move in step 9 needs one, set from the blip view, not at capture. Old blips simply have no type.
+- Done when: a blip can be typed and saved with the thumb without reaching for the top of the screen, and the pill stays visible above the keyboard.
+
+### Step 6c: swipe to delete an entry
+No server needed beyond the `deletedAt` on entries from step 6.
+- Swiping an entry left shows a red Delete button at its right. Tap it, or swipe back to cancel.
+- Swiping past about half the card's width goes straight to the question, as in iOS Mail. Either way a dialog asks "Delete this entry?" with the entry's text, Delete and Cancel. Nothing is deleted without it.
+- The same works for every kind of entry: text, link entries from step 7 and app entries from step 9. For an app entry, see step 9.
+- Done when: an entry deleted on one browser profile is gone on the other after sync and doesn't come back.
+
+### Step 6b: links and Just in case
+- A blip can hold a link. Saving a link opens a sheet with the URL (and the title, when iOS passes one), an optional "Why are you saving it?" field, a choice of Read soon or Just in case (Read soon by default), and Save. Nothing is downloaded while saving.
+- Duplicates: links are compared after removing tracking parameters (`utm_…` and similar) and following redirects. If the link is already saved, the sheet shows "Already saved" with the first blip's title and first note, a field for the new reason, "Add to that blip" (default, adds the reason as an entry) and "Save as a separate blip". Pages that are related but different (a paper and a blog post about it) are left to step 7.
+- Saved copy: after saving, the server downloads a readable copy in the background. The blip stores the original URL and a copy status (`pending`, `saved`, `failed` with a reason). The card always shows Original. Read copy appears only when the status is `saved`. Failed copies can be retried later without touching the blip.
+- Just in case is a feed mode, not a type: one field on the blip. Just in case blips never show in the random feed. They come back through Related (step 7) and All. Read soon blips show in the feed like any other.
+- The snooze sheet gets "Just in case · when relevant" between the divider and Archive. The card and its buttons stay the same for every blip.
+- No inbox. Sorting happens when a blip comes up in the feed: read it, Next to keep it coming back, or Just in case.
+- After reading a Read soon link: go back to the blip, add an entry with what you took from it, and send it to Obsidian. This uses the existing buttons, so nothing new is built. Reading, highlights and notes inside Blips are put off. Opening the copy or the original is enough for now.
+- Done when: sharing or pasting a URL creates a link blip, a second save of the same URL (with `utm_` added) shows "Already saved", Read copy appears once the copy is downloaded, and a Just in case blip never shows in the feed but is listed in All.
+
 ### Step 7: related items
-- The server indexes `notes/` and blips. The blip card shows a row of 3 to 5 related blips and notes. Tapping a note opens it in Obsidian.
-- Embeddings: AIGW works on the Mac, so use it here. The same model must embed both blips and notes. See the open question on what happens on the Pi.
+- The server indexes `notes/` and blips, including Just in case blips. Embeddings: AIGW works on the Mac, so use it here. The same model must embed both blips and notes. See the open question on what happens on the Pi.
+- The row: at the end of the card, after the last entry, a "Related" heading and boxes that scroll sideways (3 to 5). It scrolls with the card, so on a long blip you only see it at the end. Each box shows its kind (Just in case, Blip or Note), a title up to two lines, a second line (for a blip its date, for a note "opens in Obsidian"), and a small arrow button in the corner.
+- Tapping the box links it to the current blip: the box turns orange with "Linked", and a link entry appears in the blip with an optional "Add why" under it. Tapping the box again unlinks it and removes the entry. No toast and no Undo.
+- "Add why" opens the normal entry field with "Why link <title>?" above it. The text is stored on the link entry.
+- The arrow opens the item. A blip or Just in case page opens like any blip, with Read copy and Original and a "Link to this blip" button at the bottom. A vault note opens in Obsidian with `obsidian://open`, with no preview in Blips.
+- There is no dismiss. A box you don't tap stores nothing and may come back next time if it's still a top match. A linked item stays in the row (orange) so it can be unlinked.
+- Data: a link is its own record (from blip, to blip or note path, `why`, `createdAt`, `updatedAt`, `deletedAt`), soft-deleted when unlinked so sync works. Related items are not stored, so they can be recomputed after re-embedding.
+- One-way for now: only the blip you linked from shows the link. The record holds both ends, so "Linked from …" on the other side can be added later without changing the data.
+
+### Step 7b: search in All
+- A search field at the top of the All tab. The feed has no search.
+- Results include blips and Just in case blips only. Vault notes are left to Obsidian's own search.
+- Two kinds of match share the one field. Text matching runs in the app against IndexedDB, so it works offline and can be built before step 7. Matching by meaning ("that article on spacing practice") uses the step 7 embeddings, embedding the query in place of a blip's text, and is added when the server can be reached.
+- Done when: typing a word finds blips that contain it while offline, and a description with none of the blip's words finds it when the server is up.
 
 ### Step 8: reading notes and lessons
 - Notes render as read-only pages. Editing happens in Obsidian through `obsidian://open`.
@@ -51,6 +93,12 @@ These run only in the Mac's browser until stage C, because the phone can't reach
 ### Step 9: Claude moves
 - Writing prompts, content suggestions, breaking down quests, then one-off apps (in a sandboxed iframe on a separate origin).
 - The API key stays on the server, never in the app.
+- Chat: a tall sheet over the card, so the blip's title stays visible behind it. Swipe down returns to the card. Past chats for this blip are chips across the top, with "+ New" and a "…" chip (Rename, Start over, Delete). Messages, then the composer at the bottom.
+- Opening the chat: the entry composer gets a small chat button left of the field. With text typed, it sends the text to Claude and opens the sheet. With the field empty, it opens the sheet on the last chat. The card gets no new button.
+- No starting-point buttons (Make an app, Find resources…). You say what you want in the chat.
+- An app made in a chat appears in the blip as an app entry: a box with the app's name that opens it. The same box shows in the conversation. A chat has one app, and it is updated as the chat goes on. Apps are also listed in the Apps tab. In the Obsidian note, an app entry is one line ("Made the app Paper sprint timer").
+- Deleting an app entry (swipe, step 6c) deletes the entry and the app. The chat stays, so you can ask for the app again. Start over and Delete in the "…" menu remove the chat and its app together.
+- Data: a chat is its own record (blip id, messages, app id, `createdAt`, `updatedAt`, `deletedAt`), like links in step 7. An app entry is an entry with an `appId`. Deleting is a soft delete, so sync works.
 
 ## Stage C: move to the Pi
 
@@ -64,10 +112,13 @@ These run only in the Mac's browser until stage C, because the phone can't reach
 - Needs Adam: Pi access, the Tailscale account, approving installs on the Pi.
 
 ### Step 11: capture Shortcut
-- `POST /api/capture` with the token creates a blip. An iOS Shortcut, also in the share sheet, asks for text (or takes the shared text or URL) and sends it.
+- `POST /api/capture` with the token creates a blip. An iOS Shortcut, also in the share sheet, asks for text (or takes the shared text or URL) and sends it. For a thought it asks only for the text: no type menu.
+- If the Pi can't be reached, the text goes to Apple Reminders, which Things picks up anyway, and the notification says so. Check first whether a Shortcut can carry on after "Get Contents of URL" fails. If it can't, flip the order: add the reminder first, send to the Pi, and delete the reminder when the send succeeds.
+- For a URL, the Shortcut asks the same things as the save sheet in step 6b (optional reason, Read soon or Just in case), and the server runs the same duplicate check. On a duplicate it adds the reason as an entry to the first blip and says so in its reply.
 - Done when: sharing from Safari creates a blip that appears in the feed.
 
 ## Later
+- Store blips with a column per field and entries in their own table, if steps 7 to 9 need queries over fields. Step 6 stores each blip as JSON, so this needs a migration.
 - Import all Things to-dos as blips once, if Blips becomes the to-do app.
 
 ## Open questions

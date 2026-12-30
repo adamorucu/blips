@@ -5,6 +5,7 @@
  * @typedef {Object} Entry
  * @property {string} text
  * @property {number} at  ms since epoch
+ * @property {number | null} [deletedAt]  hidden everywhere, but kept so sync can't bring the entry back
  */
 
 /**
@@ -30,14 +31,36 @@
 
 const DB_NAME = 'blips';
 const STORE = 'blips';
+/** Blips changed here and not yet confirmed by the server: `{ id, updatedAt }`. */
+const PENDING = 'pending';
+/** One record, `sync`: the server id and the last change number seen. */
+const META = 'meta';
 
 /** @type {Promise<IDBDatabase>} */
 const dbPromise = new Promise((resolve, reject) => {
-  const req = indexedDB.open(DB_NAME, 1);
-  req.onupgradeneeded = () => {
-    req.result.createObjectStore(STORE, { keyPath: 'id' });
+  const req = indexedDB.open(DB_NAME, 2);
+  req.onupgradeneeded = (event) => {
+    const db = req.result;
+    if (event.oldVersion < 1) db.createObjectStore(STORE, { keyPath: 'id' });
+    if (event.oldVersion < 2) {
+      db.createObjectStore(PENDING, { keyPath: 'id' });
+      db.createObjectStore(META);
+    }
   };
-  req.onsuccess = () => resolve(req.result);
+  // Another tab still has the old version open. The upgrade finishes once that tab closes.
+  req.onblocked = () => {
+    const card = document.getElementById('card-text');
+    if (card) card.textContent = 'Blips was updated. Close its other tabs or windows to finish.';
+  };
+  req.onsuccess = () => {
+    const db = req.result;
+    // A newer version in another tab wants to upgrade: let it, and load that version here too.
+    db.onversionchange = () => {
+      db.close();
+      location.reload();
+    };
+    resolve(db);
+  };
   req.onerror = () => reject(req.error);
 });
 
@@ -55,15 +78,31 @@ async function loadBlips() {
  * @param {Blip} blip
  * @returns {Promise<void>}
  */
-async function saveBlip(blip) {
+function saveBlip(blip) {
+  return saveBlips([blip]);
+}
+
+/**
+ * Writes many blips in one transaction, so a failed import writes nothing.
+ * Each is marked pending in the same transaction, so a change made offline is sent later.
+ * @param {Blip[]} list
+ * @returns {Promise<void>}
+ */
+async function saveBlips(list) {
   const db = await dbPromise;
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, 'readwrite');
-    tx.objectStore(STORE).put(blip);
-    tx.oncomplete = () => resolve();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE, PENDING], 'readwrite');
+    const store = tx.objectStore(STORE);
+    const pending = tx.objectStore(PENDING);
+    for (const b of list) {
+      store.put(b);
+      pending.put({ id: b.id, updatedAt: b.updatedAt });
+    }
+    tx.oncomplete = () => resolve(undefined);
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
   });
+  requestSync();
 }
 
 // ---------- State ----------
@@ -78,6 +117,10 @@ let tab = 'feed';
 let detailId = null;
 /** Ids ticked in All while choosing blips to delete, or null when not choosing. @type {Set<string> | null} */
 let selected = null;
+/** The entry row swiped open to show Delete. @type {HTMLElement | null} */
+let openRow = null;
+/** The entry the delete dialog asks about. @type {{ id: string, at: number, text: string } | null} */
+let pendingDelete = null;
 
 /**
  * @param {Blip} b
@@ -98,6 +141,14 @@ function pickRandom(excludeId) {
   if (pool.length > 1) pool = pool.filter((b) => b.id !== excludeId);
   if (pool.length === 0) return null;
   return pool[Math.floor(Math.random() * pool.length)].id;
+}
+
+/**
+ * The entries to show. Deleted ones stay in `entries` so the delete can travel with sync.
+ * @param {Blip} blip
+ */
+function visibleEntries(blip) {
+  return blip.entries.filter((e) => !e.deletedAt);
 }
 
 /** @param {string} text */
@@ -189,7 +240,7 @@ function noteTitle(text) {
 function noteContent(blip) {
   const lines = [];
   if (noteTitle(blip.text) !== blip.text.trim()) lines.push(blip.text.trim(), '');
-  for (const entry of blip.entries) {
+  for (const entry of visibleEntries(blip)) {
     const date = new Date(entry.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
     // Indent later lines so a multi-line entry stays one list item.
     lines.push(`- ${date}: ${entry.text.replace(/\n/g, '\n  ')}`);
@@ -266,6 +317,10 @@ const ui = {
   obsidian: el('obsidian', HTMLAnchorElement),
   undo: el('undo', HTMLButtonElement),
   list: el('list', HTMLDivElement),
+  dlg: el('dlg', HTMLDivElement),
+  dlgText: el('dlg-text', HTMLParagraphElement),
+  dlgDelete: el('dlg-delete', HTMLButtonElement),
+  dlgCancel: el('dlg-cancel', HTMLButtonElement),
   newText: el('new-text', HTMLTextAreaElement),
   tabs: /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[data-tab]')]),
 };
@@ -285,16 +340,26 @@ function replaceBlip(updated) {
 function renderFeed() {
   const blip = currentBlip();
   ui.card.classList.toggle('empty', !blip);
+  openRow = null;
   if (blip) {
     ui.cardText.textContent = blip.text;
     ui.cardEntries.replaceChildren(
-      ...blip.entries.map((entry) => {
+      ...visibleEntries(blip).map((entry) => {
+        // Each entry sits in a row that can be swiped left to show Delete.
+        const row = document.createElement('div');
+        row.className = 'sw';
+        row.dataset.at = String(entry.at);
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'del';
+        del.textContent = 'Delete';
         const e = document.createElement('div');
         e.className = 'e';
         const date = document.createElement('i');
         date.textContent = shortDate(entry.at);
         e.append(date, entry.text);
-        return e;
+        row.append(del, e);
+        return row;
       }),
     );
     let meta = `captured ${shortDate(blip.createdAt)}\nseen ${blip.seenCount}\u00d7`;
@@ -428,7 +493,146 @@ function closeSheet() {
   ui.dim.hidden = true;
   ui.sheet.hidden = true;
   ui.backupSheet.hidden = true;
+  ui.dlg.hidden = true;
+  pendingDelete = null;
+  closeRow();
 }
+
+// ---------- Swipe to delete an entry ----------
+
+/** Width of the Delete button a short swipe leaves showing. */
+const DELETE_W = 88;
+
+/** @type {{ row: HTMLElement, pointer: number, x: number, y: number, base: number, dx: number, moving: boolean } | null} */
+let drag = null;
+/** Set for the click that follows a swipe, so it doesn't count as a tap. */
+let swiped = false;
+
+/** @param {HTMLElement} row @param {number} px  how far left the entry is moved, 0 or less */
+function setOffset(row, px) {
+  const inner = row.querySelector('.e');
+  if (inner instanceof HTMLElement) inner.style.transform = px ? `translateX(${px}px)` : '';
+  row.classList.toggle('on', px !== 0);
+}
+
+function closeRow() {
+  if (openRow) setOffset(openRow, 0);
+  openRow = null;
+}
+
+/** Opens "Delete this entry?" for the entry in `row`. @param {HTMLElement} row */
+function askDelete(row) {
+  const blip = currentBlip();
+  const at = Number(row.dataset.at);
+  const entry = blip && visibleEntries(blip).find((e) => e.at === at);
+  if (!blip || !entry) {
+    closeRow();
+    return;
+  }
+  openRow = row;
+  pendingDelete = { id: blip.id, at, text: entry.text };
+  ui.dlgText.textContent = `\u201c${entry.text}\u201d`;
+  ui.dim.hidden = false;
+  ui.dlg.hidden = false;
+}
+
+/** Marks the entry deleted rather than removing it, so sync carries the delete to other devices. */
+async function confirmDelete() {
+  const target = pendingDelete;
+  const blip = target && blips.find((b) => b.id === target.id);
+  closeSheet();
+  if (!target || !blip) return;
+  const now = Date.now();
+  let done = false;
+  const entries = blip.entries.map((e) => {
+    if (done || e.deletedAt || e.at !== target.at || e.text !== target.text) return e;
+    done = true;
+    return { ...e, deletedAt: now };
+  });
+  if (!done) return;
+  if (await updateBlip(blip, { entries })) renderFeed();
+}
+
+ui.cardEntries.addEventListener('pointerdown', (e) => {
+  const target = e.target instanceof Element ? e.target : null;
+  const row = target?.closest('.sw');
+  if (!(row instanceof HTMLElement) || target?.closest('.del')) return;
+  if (openRow && openRow !== row) closeRow();
+  drag = { row, pointer: e.pointerId, x: e.clientX, y: e.clientY, base: row === openRow ? -DELETE_W : 0, dx: 0, moving: false };
+});
+
+ui.cardEntries.addEventListener('pointermove', (e) => {
+  if (!drag || e.pointerId !== drag.pointer) return;
+  const dx = e.clientX - drag.x;
+  const dy = e.clientY - drag.y;
+  if (!drag.moving) {
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+    // Only a mostly sideways move swipes. Anything else is left to scroll the card.
+    if (Math.abs(dx) < Math.abs(dy) * 1.5 || (dx > 0 && drag.base === 0)) {
+      drag = null;
+      return;
+    }
+    drag.moving = true;
+    drag.row.classList.add('dragging');
+    try {
+      drag.row.setPointerCapture(e.pointerId);
+    } catch {
+      // A synthetic pointer can't be captured; the swipe still works while it stays on the row.
+    }
+  }
+  drag.dx = dx;
+  setOffset(drag.row, Math.min(0, drag.base + dx));
+});
+
+/** @param {PointerEvent} e */
+function endDrag(e) {
+  if (!drag || e.pointerId !== drag.pointer) return;
+  const { row, moving, base, dx } = drag;
+  drag = null;
+  if (!moving) return;
+  row.classList.remove('dragging');
+  if (e.type === 'pointercancel') {
+    setOffset(row, base);
+    return;
+  }
+  swiped = true;
+  setTimeout(() => (swiped = false), 0);
+  const off = -Math.min(0, base + dx);
+  if (off > ui.card.clientWidth / 2) {
+    // A long swipe goes straight to the question, as in iOS Mail.
+    setOffset(row, -row.offsetWidth);
+    askDelete(row);
+  } else if (off > DELETE_W / 2) {
+    setOffset(row, -DELETE_W);
+    openRow = row;
+  } else {
+    setOffset(row, 0);
+    if (openRow === row) openRow = null;
+  }
+}
+ui.cardEntries.addEventListener('pointerup', endDrag);
+ui.cardEntries.addEventListener('pointercancel', endDrag);
+
+ui.cardEntries.addEventListener('click', (e) => {
+  if (swiped) return;
+  const target = e.target instanceof Element ? e.target : null;
+  const row = target?.closest('.sw');
+  if (target?.closest('.del') && row instanceof HTMLElement) askDelete(row);
+  else if (openRow) closeRow();
+});
+
+// A tap anywhere outside the open row puts it back.
+document.addEventListener(
+  'pointerdown',
+  (e) => {
+    if (!openRow || !ui.dlg.hidden) return;
+    if (!(e.target instanceof Node) || !openRow.contains(e.target)) closeRow();
+  },
+  true,
+);
+
+ui.dlgDelete.addEventListener('click', confirmDelete);
+ui.dlgCancel.addEventListener('click', closeSheet);
 
 /** Snoozing counts as seen. @param {SnoozeLength} length */
 async function snooze(length) {
@@ -815,7 +1019,9 @@ function parseBlip(raw) {
     const entry = /** @type {Record<string, unknown> | null} */ (e && typeof e === 'object' ? e : null);
     const at = num(entry?.at);
     if (!entry || typeof entry.text !== 'string' || at === null) return null;
-    entries.push({ text: entry.text, at });
+    const deletedAt = num(entry.deletedAt);
+    // deletedAt only when set, so entries without it compare equal to the server's copy.
+    entries.push(deletedAt === null ? { text: entry.text, at } : { text: entry.text, at, deletedAt });
   }
   return {
     id: b.id,
@@ -830,23 +1036,6 @@ function parseBlip(raw) {
     sentToObsidianAt: num(b.sentToObsidianAt),
     deletedAt: num(b.deletedAt),
   };
-}
-
-/**
- * Writes many blips in one transaction, so a failed import writes nothing.
- * @param {Blip[]} list
- * @returns {Promise<void>}
- */
-async function saveBlips(list) {
-  const db = await dbPromise;
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, 'readwrite');
-    const store = tx.objectStore(STORE);
-    for (const b of list) store.put(b);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
-  });
 }
 
 /**
@@ -902,6 +1091,176 @@ async function importFile(file) {
   showTab(tab, { keepSheet: true });
 }
 
+// ---------- Sync ----------
+// The app sends its pending blips to the server and gets back every blip changed after the last
+// change number it saw. The server merges (see server/blips.js), so the app takes the server's copy,
+// except for a blip changed here while the request was out: that one stays pending and goes next time.
+// Without a server (GitHub Pages, offline) the request fails quietly and the blips wait in `pending`.
+
+/** @typedef {{ serverId: string | null, seq: number }} SyncState */
+
+let syncing = false;
+let syncAgain = false;
+
+/** Starts a sync, or queues one if a sync is running. */
+function requestSync() {
+  if (syncing) {
+    syncAgain = true;
+    return;
+  }
+  syncing = true;
+  runSync()
+    .catch((err) => console.info('Sync skipped:', err))
+    .finally(() => {
+      syncing = false;
+      if (syncAgain) {
+        syncAgain = false;
+        requestSync();
+      }
+    });
+}
+
+/** The pending blips and the sync state, read in one transaction. @returns {Promise<{ state: SyncState, send: Blip[] }>} */
+async function readOutbox() {
+  const db = await dbPromise;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE, PENDING, META]);
+    /** @type {SyncState} */
+    let state = { serverId: null, seq: 0 };
+    /** @type {Blip[]} */
+    const send = [];
+    const meta = tx.objectStore(META).get('sync');
+    meta.onsuccess = () => {
+      if (meta.result) state = meta.result;
+    };
+    const pending = tx.objectStore(PENDING).getAll();
+    pending.onsuccess = () => {
+      for (const p of pending.result) {
+        const r = tx.objectStore(STORE).get(p.id);
+        r.onsuccess = () => {
+          if (r.result) send.push(r.result);
+        };
+      }
+    };
+    tx.oncomplete = () => resolve({ state, send });
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+/**
+ * Clears the sent blips from `pending` unless they changed meanwhile, and stores the server's blips.
+ * After a reset (first sync, or a new server database) every local blip is pending again, so it is
+ * sent next time and the server's copy can't replace it unmerged.
+ * @param {Blip[]} sent
+ * @param {Blip[]} incoming
+ * @param {SyncState} state
+ * @param {boolean} reset
+ * @returns {Promise<Blip[]>}  the blips written
+ */
+async function applySync(sent, incoming, state, reset) {
+  const db = await dbPromise;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE, PENDING, META], 'readwrite');
+    const store = tx.objectStore(STORE);
+    const pending = tx.objectStore(PENDING);
+    /** @type {Blip[]} */
+    const written = [];
+    /** @param {Map<string, number>} waiting  id to the updatedAt that is pending */
+    const finish = (waiting) => {
+      if (!reset) {
+        for (const s of sent) {
+          if (waiting.get(s.id) !== s.updatedAt) continue;
+          pending.delete(s.id);
+          waiting.delete(s.id);
+        }
+      }
+      for (const b of incoming) {
+        if (waiting.has(b.id)) continue;
+        store.put(b);
+        written.push(b);
+      }
+      tx.objectStore(META).put(state, 'sync');
+    };
+    const req = pending.getAll();
+    req.onsuccess = () => {
+      /** @type {Map<string, number>} */
+      const waiting = new Map(req.result.map((p) => [p.id, p.updatedAt]));
+      if (!reset) return finish(waiting);
+      const all = store.getAll();
+      all.onsuccess = () => {
+        for (const b of /** @type {Blip[]} */ (all.result)) {
+          pending.put({ id: b.id, updatedAt: b.updatedAt });
+          waiting.set(b.id, b.updatedAt);
+        }
+        finish(waiting);
+      };
+    };
+    tx.oncomplete = () => resolve(written);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+async function runSync() {
+  const { state, send } = await readOutbox();
+  const res = await fetch('./api/sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ serverId: state.serverId, since: state.seq, blips: send }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = /** @type {{ serverId?: unknown, seq?: unknown, blips?: unknown }} */ (await res.json());
+  if (typeof data.serverId !== 'string' || typeof data.seq !== 'number' || !Array.isArray(data.blips)) {
+    throw new Error('unexpected reply');
+  }
+  /** @type {Blip[]} */
+  const incoming = [];
+  for (const raw of data.blips) {
+    const b = parseBlip(raw);
+    if (!b) throw new Error('broken blip in reply');
+    incoming.push(b);
+  }
+  const reset = data.serverId !== state.serverId;
+  await applySync(send, incoming, { serverId: data.serverId, seq: data.seq }, reset);
+  // After a reset every local blip is pending, so send them now.
+  if (reset) syncAgain = true;
+  // Read back from IndexedDB, not only the blips just written: another tab in the same browser
+  // shares this database and may already have stored them, so this sync got nothing new.
+  const stored = await loadBlips();
+  const known = new Map(blips.map((b) => [b.id, JSON.stringify(b)]));
+  if (stored.length !== known.size || stored.some((b) => known.get(b.id) !== JSON.stringify(b))) showSynced(stored);
+}
+
+/**
+ * Replaces the in-memory list with the stored blips and redraws without pulling the screen away:
+ * the feed only moves to another blip when its blip left the feed and nothing is open on it.
+ * @param {Blip[]} stored
+ */
+function showSynced(stored) {
+  blips = stored;
+  if (!ui.viewNew.hidden) return;
+  if (detailId) {
+    renderFeed();
+    return;
+  }
+  if (tab === 'all') {
+    const scroll = ui.list.scrollTop;
+    renderAll();
+    ui.list.scrollTop = scroll;
+    return;
+  }
+  const shown = blips.find((b) => b.id === currentId);
+  const busy = !ui.composer.hidden || !ui.sheet.hidden || !ui.dlg.hidden;
+  if (!busy && (!shown || !inFeed(shown, Date.now()))) {
+    currentId = pickRandom(currentId);
+    renderFeed();
+    ui.card.scrollTop = 0;
+  } else {
+    renderFeed();
+  }
+}
+
 // ---------- Wiring ----------
 
 for (const b of ui.tabs) {
@@ -915,6 +1274,11 @@ ui.cancel.addEventListener('click', () => {
 ui.save.addEventListener('click', saveNew);
 ui.newText.addEventListener('input', () => {
   ui.save.disabled = ui.newText.value.trim() === '';
+});
+// The keyboard covers the home-indicator gap, so the Save pill can sit closer to it, as the composer does.
+ui.newText.addEventListener('focus', () => document.body.classList.add('typing'));
+ui.newText.addEventListener('blur', () => {
+  if (ui.composer.hidden) document.body.classList.remove('typing');
 });
 ui.newText.addEventListener('keydown', (e) => {
   // A blip is one line of text (it becomes a note title in step 3), so Enter saves.
@@ -996,7 +1360,16 @@ async function start() {
   }
   currentId = pickRandom(null);
   showTab('feed');
+  requestSync();
 }
+
+window.addEventListener('online', requestSync);
+// On the phone, opening the app usually brings it back from the background rather than loading it.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') requestSync();
+});
+// On the Mac, switching between two windows that are both on screen changes focus, not visibility.
+window.addEventListener('focus', requestSync);
 
 start();
 

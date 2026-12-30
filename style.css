@@ -70,8 +70,6 @@ svg { display: block; }
 .item:active { transform: scale(.98); }
 .textbtn { font-size: 16px; padding: 8px 2px; }
 .muted { color: var(--muted-foreground); }
-.save { color: var(--primary); font-weight: 600; }
-.save:disabled { opacity: .4; cursor: default; }
 
 .view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
@@ -99,6 +97,9 @@ svg { display: block; }
 .next { margin: 16px 4px 0; height: 52px; border-radius: 999px; background: var(--card); box-shadow: 0 2px 8px var(--shadow);
         display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 16px; font-weight: 600; }
 .next:disabled { opacity: .4; cursor: default; }
+/* Save on New blip: the Next pill in the primary colour, at the bottom so it sits on the keyboard. */
+.next.primary { background: var(--primary); color: var(--primary-foreground);
+                box-shadow: 0 4px 14px color-mix(in srgb, var(--primary) 35%, transparent); }
 
 .circ:disabled, a.circ:not([href]) { opacity: .4; cursor: default; }
 /* The Obsidian button is a real link: iOS home-screen apps only open other apps from a tapped link. */
@@ -178,3 +179,21 @@ body.typing .app { padding-bottom: 10px; }
 .list.selecting .item.sel::before { background: var(--primary); border-color: var(--primary);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 12.5l4 4 8-9'/%3E%3C/svg%3E");
   background-size: 14px; background-position: center; background-repeat: no-repeat; }
+
+/* Swipe an entry left to delete it. The row spans the card's full width so the red reaches its edge. */
+.sw { position: relative; margin: 0 -22px; overflow: hidden; touch-action: pan-y; }
+.sw.on { background: #e5484d; }
+.sw > .e { position: relative; background: var(--card); padding: 0 22px; transition: transform .2s ease-out; }
+.sw.dragging > .e { transition: none; }
+.sw .del { position: absolute; top: 0; bottom: 0; right: 0; width: 88px; color: #fff; font-size: 15px; font-weight: 600; }
+
+/* "Delete this entry?" */
+.dlg { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%); width: min(300px, calc(100% - 48px));
+       background: var(--card); border-radius: 22px; padding: 20px 16px 14px; text-align: center;
+       box-shadow: 0 10px 30px rgba(0, 0, 0, .2); animation: fade .15s ease-out; }
+.dlg .h { font-size: 17px; font-weight: 650; }
+.dlg p { margin: 6px 4px 14px; font-size: 14px; line-height: 1.4; color: var(--muted-foreground);
+         white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; }
+.db { width: 100%; height: 48px; border-radius: 14px; font-size: 16px; font-weight: 600; background: var(--secondary); margin-top: 8px; }
+.db.red { background: #e5484d; color: #fff; }
+.db:active { transform: scale(.98); }

@@ -12,6 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
+import { parseBlip, setup, sync } from './blips.js';
 
 const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.BLIPS_PORT ?? 8787);
@@ -20,6 +21,7 @@ const DB_PATH = process.env.BLIPS_DB ?? join(homedir(), '.blips', 'blips.db');
 mkdirSync(dirname(DB_PATH), { recursive: true });
 const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL');
+setup(db);
 
 // Only these files are served, so the repo's other files (.git, plans, server/) stay private.
 /** @type {Record<string, string>} */
@@ -37,6 +39,30 @@ const app = new Hono();
 app.get('/api/health', (c) => {
   const row = /** @type {{ ok: number }} */ (db.prepare('SELECT 1 AS ok').get());
   return c.json({ ok: row.ok === 1 });
+});
+
+// The app sends its pending blips and gets back everything changed after `since`. See blips.js.
+app.post('/api/sync', async (c) => {
+  /** @type {unknown} */
+  let body;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: 'not JSON' }, 400);
+  }
+  const b = /** @type {Record<string, unknown> | null} */ (body && typeof body === 'object' ? body : null);
+  const since = b?.since;
+  if (!b || !Array.isArray(b.blips) || typeof since !== 'number' || !Number.isInteger(since) || since < 0) {
+    return c.json({ error: 'expected { serverId, since, blips }' }, 400);
+  }
+  const blips = [];
+  for (const raw of b.blips) {
+    const blip = parseBlip(raw);
+    if (!blip) return c.json({ error: 'broken blip', blip: raw }, 400);
+    blips.push(blip);
+  }
+  const serverId = typeof b.serverId === 'string' ? b.serverId : null;
+  return c.json(sync(db, { serverId, since, blips }));
 });
 
 app.get('/:file?', async (c) => {
