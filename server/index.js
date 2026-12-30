@@ -5,7 +5,9 @@
 //   BLIPS_DB    SQLite file, kept outside the repo (default ~/.blips/blips.db)
 //   BLIPS_VAULT Obsidian vault whose notes/ are indexed for related items, read only (default ~/Documents/vault)
 //   BLIPS_SCAN_MS  how often the vault is scanned again, in ms (default 600000, 10 minutes)
-// Embedding settings are in embeddings.js, Claude settings in chat.js.
+// Embedding settings are in embeddings.js (BLIPS_EMBED_MODEL, BLIPS_EMBED_KEY_FILE, BLIPS_EMBED_URL_FILE,
+// BLIPS_EMBED_BATCH texts per request, default 32, and BLIPS_EMBED_TIMEOUT_MS per background request,
+// default 60000), Claude settings in chat.js.
 
 import { mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';

@@ -4,10 +4,16 @@
 // keyed by blip id, and never in the blip itself: the blip merge lets the newest `updatedAt` win
 // every field, so a server write there would overwrite edits a device made offline.
 // The app gets the statuses alongside each sync reply (see `statuses`).
+// Safety on a home network: only public addresses are fetched (address.js), checked before every
+// request and every redirect, and again by the socket's own lookup. The parse runs in a worker
+// thread (readable.js) with a time limit, so a page that takes too long fails only its own copy.
 
-import { Readability } from '@mozilla/readability';
-import { parseHTML } from 'linkedom';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { Worker } from 'node:worker_threads';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { hostOf } from '../links.js';
+import { checkHost, guardedLookup } from './address.js';
 import { parseBlip } from './blips.js';
 
 /** @typedef {import('node:sqlite').DatabaseSync} DatabaseSync */
@@ -30,6 +36,11 @@ import { parseBlip } from './blips.js';
 
 const TIMEOUT_MS = 15000;
 const MAX_BYTES = 5 * 1024 * 1024;
+const MAX_REDIRECTS = 5;
+// A deeply nested page took 3 s to parse at 1,000 levels and 22 s at 2,000 on the Mac (30 Dec).
+const PARSE_MS = 10000;
+// A worker that runs out of this much heap ends with an error instead of taking the server down.
+const PARSE_HEAP_MB = 512;
 // Generic on purpose: nothing about who runs this.
 const USER_AGENT = 'Mozilla/5.0 (compatible; BlipsReader/1.0)';
 
@@ -88,7 +99,7 @@ export function createCopies(db) {
         if (!r || r.status !== 'pending') continue;
         try {
           const page = await download(r.url);
-          const article = readable(page.html, page.finalUrl);
+          const article = await parse(page.html, page.finalUrl);
           putResult.run('saved', null, page.finalUrl, article.title, article.html, Date.now(), id, r.url);
         } catch (err) {
           const reason = err instanceof CopyError ? err.message : `could not read the page (${err})`;
@@ -182,12 +193,18 @@ export function createCopies(db) {
   return { noteLinks, resume, statuses, retry, page };
 }
 
+/** @typedef {{ isBlocked?: import('./address.js').IsBlocked, lookup?: import('./address.js').LookupAll }} AddressCheck */
+
 /**
- * Downloads one page with a time limit and a size cap. Only http and https, and only HTML.
+ * Downloads one page with a time limit and a size cap. Only http and https, only HTML, and only from
+ * public addresses. Redirects are followed by hand, up to MAX_REDIRECTS, so each hop is checked.
+ * The time limit covers the whole download, redirects included.
+ * `check` replaces the address rules, for tests only; the server always uses the defaults.
  * @param {string} url
+ * @param {AddressCheck} [check]
  * @returns {Promise<{ html: string, finalUrl: string }>}
  */
-async function download(url) {
+export async function download(url, check = {}) {
   /** @type {URL} */
   let u;
   try {
@@ -195,122 +212,164 @@ async function download(url) {
   } catch {
     throw new CopyError('not a valid URL');
   }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new CopyError('only http and https links are saved');
-  /** @type {Response} */
-  let res;
-  try {
-    res = await fetch(u, {
-      redirect: 'follow',
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5' },
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  const lookup = guardedLookup(check);
+  for (let hop = 0; ; hop++) {
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      throw new CopyError(hop ? 'a redirect went to a link that is not http or https' : 'only http and https links are saved', hop ? u.href : null);
+    }
+    const finalUrl = u.href;
+    /** @type {import('node:http').IncomingMessage} */
+    let res;
+    try {
+      await checkHost(u.hostname, check);
+      res = await get(u, lookup, signal);
+    } catch (err) {
+      throw new CopyError(fetchFailure(err), hop ? finalUrl : null);
+    }
+    const status = res.statusCode ?? 0;
+    const location = res.headers.location;
+    if ([301, 302, 303, 307, 308].includes(status) && location) {
+      res.destroy();
+      if (hop >= MAX_REDIRECTS) throw new CopyError(`more than ${MAX_REDIRECTS} redirects`, finalUrl);
+      try {
+        u = new URL(location, u);
+      } catch {
+        throw new CopyError('a redirect went to a link that is not valid', finalUrl);
+      }
+      continue;
+    }
+    if (status < 200 || status > 299) {
+      res.destroy();
+      throw new CopyError(`the page answered HTTP ${status}`, finalUrl);
+    }
+    const type = res.headers['content-type'] ?? '';
+    if (!/text\/html|application\/xhtml\+xml/i.test(type)) {
+      res.destroy();
+      throw new CopyError(`not a web page (${type.split(';')[0].trim() || 'no type'})`, finalUrl);
+    }
+    if (Number(res.headers['content-length']) > MAX_BYTES) {
+      res.destroy();
+      throw new CopyError('the page is larger than 5 MB', finalUrl);
+    }
+    const bytes = await readBody(res, finalUrl);
+    const charset = /charset=["']?([\w-]+)/i.exec(type)?.[1] ?? 'utf-8';
+    /** @type {string} */
+    let html;
+    try {
+      html = new TextDecoder(charset).decode(bytes);
+    } catch {
+      html = new TextDecoder('utf-8').decode(bytes);
+    }
+    return { html, finalUrl };
+  }
+}
+
+/**
+ * One GET, resolving when the headers arrive. `lookup` checks the addresses the socket connects to.
+ * No connection pool, so every request goes through `lookup`.
+ * @param {URL} u
+ * @param {import('node:net').LookupFunction} lookup
+ * @param {AbortSignal} signal
+ * @returns {Promise<import('node:http').IncomingMessage>}
+ */
+function get(u, lookup, signal) {
+  const request = u.protocol === 'https:' ? httpsRequest : httpRequest;
+  return new Promise((resolve, reject) => {
+    const req = request(u, {
+      method: 'GET',
+      agent: false,
+      lookup,
+      signal,
+      headers: {
+        'User-Agent': USER_AGENT,
+        Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',
+        'Accept-Encoding': 'gzip, deflate, br',
+      },
     });
-  } catch (err) {
-    throw new CopyError(fetchFailure(err));
-  }
-  const finalUrl = res.url || u.href;
-  if (!res.ok) {
-    res.body?.cancel().catch(() => {});
-    throw new CopyError(`the page answered HTTP ${res.status}`, finalUrl);
-  }
-  const type = res.headers.get('content-type') ?? '';
-  if (!/text\/html|application\/xhtml\+xml/i.test(type)) {
-    res.body?.cancel().catch(() => {});
-    throw new CopyError(`not a web page (${type.split(';')[0].trim() || 'no type'})`, finalUrl);
-  }
-  if (Number(res.headers.get('content-length')) > MAX_BYTES) {
-    res.body?.cancel().catch(() => {});
-    throw new CopyError('the page is larger than 5 MB', finalUrl);
-  }
-  /** @type {Uint8Array[]} */
+    req.on('response', resolve);
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/**
+ * The body, decompressed, with the size cap applied to what comes out.
+ * @param {import('node:http').IncomingMessage} res
+ * @param {string} finalUrl
+ */
+async function readBody(res, finalUrl) {
+  const encoding = String(res.headers['content-encoding'] ?? '').trim().toLowerCase();
+  /** @type {NodeJS.ReadableStream} */
+  let stream = res;
+  if (encoding === 'gzip' || encoding === 'x-gzip') stream = res.pipe(createGunzip());
+  else if (encoding === 'deflate') stream = res.pipe(createInflate());
+  else if (encoding === 'br') stream = res.pipe(createBrotliDecompress());
+  /** @type {Buffer[]} */
   const chunks = [];
   let size = 0;
   try {
-    if (res.body) {
-      for await (const chunk of res.body) {
-        size += chunk.byteLength;
-        if (size > MAX_BYTES) {
-          res.body.cancel().catch(() => {});
-          throw new CopyError('the page is larger than 5 MB', finalUrl);
-        }
-        chunks.push(chunk);
-      }
+    for await (const chunk of stream) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.byteLength;
+      if (size > MAX_BYTES) throw new CopyError('the page is larger than 5 MB', finalUrl);
+      chunks.push(buf);
     }
   } catch (err) {
     if (err instanceof CopyError) throw err;
     throw new CopyError(fetchFailure(err), finalUrl);
+  } finally {
+    res.destroy();
   }
-  const bytes = Buffer.concat(chunks);
-  const charset = /charset=["']?([\w-]+)/i.exec(type)?.[1] ?? 'utf-8';
-  /** @type {string} */
-  let html;
-  try {
-    html = new TextDecoder(charset).decode(bytes);
-  } catch {
-    html = new TextDecoder('utf-8').decode(bytes);
-  }
-  return { html, finalUrl };
+  return Buffer.concat(chunks);
 }
 
 /** @param {unknown} err */
 function fetchFailure(err) {
-  if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+  const e = /** @type {(Error & { code?: unknown, cause?: unknown }) | null} */ (err instanceof Error ? err : null);
+  if (e?.code === 'EPRIVATE') return `refused: ${e.message}`;
+  if (e && (e.name === 'TimeoutError' || e.name === 'AbortError' || e.code === 'ABORT_ERR')) {
     return `no answer within ${TIMEOUT_MS / 1000} s`;
   }
-  const cause = err instanceof Error && err.cause instanceof Error ? err.cause : null;
+  if (e?.code) return `could not reach the page (${String(e.code)})`;
+  const cause = e?.cause instanceof Error ? e.cause : null;
   const code = cause && 'code' in cause ? String(cause.code) : null;
-  return `could not reach the page${code ? ` (${code})` : cause ? ` (${cause.message})` : ''}`;
+  return `could not reach the page${code ? ` (${code})` : cause ? ` (${cause.message})` : e ? ` (${e.message})` : ''}`;
 }
 
-/** Elements that never belong in a copy. The page's CSP blocks scripts anyway; this is a second line. */
-const DROP = 'script, style, link, meta, base, iframe, frame, frameset, object, embed, applet, form, input, button, textarea, select, noscript, template';
-
 /**
- * The readable part of a page, with relative links made absolute and anything active removed.
+ * Runs readable.js in its own worker with a time limit. A worker that takes too long is stopped, so
+ * only this copy fails and the server keeps answering. One worker per copy: copies are rare.
  * @param {string} html
  * @param {string} finalUrl
- * @returns {{ title: string, html: string }}
+ * @param {{ timeoutMs?: number }} [opts]  `timeoutMs` for tests
+ * @returns {Promise<{ title: string, html: string }>}
  */
-function readable(html, finalUrl) {
-  const { document } = parseHTML(html);
-  // Readability makes links absolute from the document's base, which linkedom reads from <base>.
-  let base = document.querySelector('base');
-  /** @type {string} */
-  let href = finalUrl;
-  try {
-    if (base?.getAttribute('href')) href = new URL(/** @type {string} */ (base.getAttribute('href')), finalUrl).href;
-  } catch {}
-  if (!base) {
-    base = document.createElement('base');
-    (document.head ?? document.documentElement).prepend(base);
-  }
-  base.setAttribute('href', href);
-  const pageTitle = (document.title ?? '').trim();
-  const article = new Readability(/** @type {any} */ (document)).parse();
-  if (!article || !article.content || !(article.textContent ?? '').trim()) {
-    throw new CopyError('no readable text found on the page', finalUrl);
-  }
-  return { title: (article.title ?? '').trim() || pageTitle || hostOf(finalUrl), html: clean(article.content) };
-}
-
-/**
- * Removes elements and attributes that could run code or submit anything.
- * @param {string} content
- */
-function clean(content) {
-  const { document } = parseHTML(`<!doctype html><html><head></head><body>${content}</body></html>`);
-  for (const node of [...document.querySelectorAll(DROP)]) node.remove();
-  for (const node of [...document.querySelectorAll('*')]) {
-    for (const attr of [...node.attributes]) {
-      const name = attr.name.toLowerCase();
-      const value = attr.value.trim().toLowerCase();
-      if (name.startsWith('on') || name === 'style' || name === 'srcdoc' || name === 'formaction') node.removeAttribute(attr.name);
-      else if ((name === 'href' || name === 'src' || name === 'xlink:href') && /^(javascript|vbscript|data):/.test(value)) {
-        // data: images are fine; data: anywhere else could be a page.
-        if (!(name === 'src' && node.tagName.toLowerCase() === 'img' && value.startsWith('data:image/'))) node.removeAttribute(attr.name);
-      }
-    }
-  }
-  return document.body.innerHTML;
+export function parse(html, finalUrl, { timeoutMs = PARSE_MS } = {}) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./readable.js', import.meta.url), {
+      workerData: { html, finalUrl },
+      resourceLimits: { maxOldGenerationSizeMb: PARSE_HEAP_MB },
+    });
+    let done = false;
+    /** @param {() => void} settle */
+    const finish = (settle) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      worker.terminate().catch(() => {});
+      settle();
+    };
+    const timer = setTimeout(
+      () => finish(() => reject(new CopyError(`page too complex (not read within ${timeoutMs / 1000} s)`, finalUrl))),
+      timeoutMs,
+    );
+    worker.on('message', (/** @type {import('./readable.js').ParseResult} */ m) =>
+      finish(() => (m.ok ? resolve({ title: m.title, html: m.html }) : reject(new CopyError(m.reason, finalUrl)))),
+    );
+    worker.on('error', (/** @type {Error} */ err) => finish(() => reject(new CopyError(`could not read the page (${err.message})`, finalUrl))));
+    worker.on('exit', (code) => finish(() => reject(new CopyError(`could not read the page (parser stopped, code ${code})`, finalUrl))));
+  });
 }
 
 /** @param {string} s */

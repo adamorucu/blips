@@ -1,0 +1,19 @@
+# Updates the read-only shallow vault clone. Started by vault-pull.timer.
+# fetch + reset instead of `pull --ff-only --depth 1`: on a depth-1 clone, pull can't find the
+# common ancestor and refuses to fast-forward (tested 30 Dec on git 2.54). Reset always makes the
+# clone match GitHub, also after a force-push, and is safe because nothing on the Pi edits the vault.
+[Unit]
+Description=Pull the vault for Blips (read-only mirror)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=adam
+Group=adam
+Environment="GIT_SSH_COMMAND=ssh -i /home/adam/.ssh/vault_deploy -o IdentitiesOnly=yes -o BatchMode=yes"
+ExecStart=/usr/bin/git -C /home/adam/vault fetch --depth 1 origin main
+ExecStart=/usr/bin/git -C /home/adam/vault reset --hard origin/main
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full

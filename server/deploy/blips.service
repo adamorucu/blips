@@ -1,0 +1,31 @@
+# Blips server on the Pi. Install: see README.md in this folder.
+# No secrets here: the embedding key and URL are files under ~/.blips, outside the repo.
+[Unit]
+Description=Blips server
+Wants=network-online.target
+After=network-online.target ollama.service
+
+[Service]
+Type=simple
+User=adam
+Group=adam
+WorkingDirectory=/home/adam/blips/server
+ExecStart=/usr/bin/node index.js
+Environment=BLIPS_VAULT=/home/adam/vault
+Environment=BLIPS_EMBED_MODEL=bge-m3
+Environment=BLIPS_EMBED_URL_FILE=/home/adam/.blips/embed-url
+Environment=BLIPS_EMBED_KEY_FILE=/home/adam/.blips/embed-key
+# Ollama on the Pi's CPU: a batch of long notes takes minutes, so small batches and a long limit.
+Environment=BLIPS_EMBED_BATCH=4
+Environment=BLIPS_EMBED_TIMEOUT_MS=300000
+Restart=on-failure
+RestartSec=5
+
+# Light hardening. ProtectSystem=full makes /usr, /boot and /etc read-only and leaves /home
+# writable, so the database in ~/.blips still works. Don't add ProtectHome: it hides ~/.blips.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

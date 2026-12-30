@@ -26,7 +26,8 @@ import { parseBlip } from './blips.js';
 
 /** What the API returns per match. @typedef {{ kind: Kind, key: string, title: string, score: number }} Match */
 
-// Texts per embed call, so a long first scan saves its progress as it goes (embeddings.js sends 32 per request).
+// Texts per embed call, so a long first scan saves its progress as it goes (embeddings.js splits
+// each call into requests of BLIPS_EMBED_BATCH texts).
 const CHUNK = 32;
 const BLIP_DELAY_MS = 3000;
 const TITLE_CHARS = 80;

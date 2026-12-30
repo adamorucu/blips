@@ -5,6 +5,9 @@
 //   BLIPS_EMBED_MODEL     model name (default baai-bge-m3-interactive)
 //   BLIPS_EMBED_KEY_FILE  file holding the key (default ~/.blips/aigw-key)
 //   BLIPS_EMBED_URL_FILE  file holding the endpoint URL (default ~/.blips/aigw-url)
+//   BLIPS_EMBED_BATCH     texts per request for background indexing (default 32)
+//   BLIPS_EMBED_TIMEOUT_MS  time limit per background request, in ms (default 60000)
+// A value that isn't a positive whole number falls back to the default.
 // The key and URL live in files outside the repo, because the repo is public.
 
 import { readFileSync } from 'node:fs';
@@ -15,9 +18,21 @@ const MODEL = process.env.BLIPS_EMBED_MODEL ?? 'baai-bge-m3-interactive';
 const KEY_FILE = process.env.BLIPS_EMBED_KEY_FILE ?? join(homedir(), '.blips', 'aigw-key');
 const URL_FILE = process.env.BLIPS_EMBED_URL_FILE ?? join(homedir(), '.blips', 'aigw-url');
 
-// 64 texts per request got rate-limited on 30 Dec; 32 took about 0.9 s.
-const BATCH = 32;
-const TIMEOUT_MS = 60000;
+/**
+ * A positive whole number from the environment, or the default.
+ * @param {string} name @param {number} fallback
+ */
+function positiveInt(name, fallback) {
+  const raw = process.env[name]?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return fallback;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback;
+}
+
+// 64 texts per request got rate-limited on AIGW on 30 Dec; 32 took about 0.9 s. On the Pi (Ollama,
+// CPU only) a batch of long notes takes minutes, so the Pi sets a smaller batch and a longer timeout.
+const BATCH = positiveInt('BLIPS_EMBED_BATCH', 32);
+const TIMEOUT_MS = positiveInt('BLIPS_EMBED_TIMEOUT_MS', 60000);
 const RETRIES = 5;
 // A search query waits on the reply, so it gets one short try instead of the retries above.
 const FAST_TIMEOUT_MS = 5000;
