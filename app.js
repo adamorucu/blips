@@ -1471,7 +1471,7 @@ function renderAll() {
   const shown = new Set(sorted.map((b) => b.id));
   const byMeaning =
     words.length > 0 && meaning && meaning.q === ui.search.value.trim()
-      ? meaning.ids.map((id) => blips.find((b) => b.id === id)).filter((b) => !!b && !b.deletedAt && !shown.has(b.id))
+      ? meaning.ids.map((id) => blips.find((b) => b.id === id)).filter((b) => !!b && !b.deletedAt && !shown.has(b.id)).slice(0, MEANING_SHOWN)
       : [];
   if (byMeaning.length > 0) {
     const label = document.createElement('div');
@@ -1491,6 +1491,8 @@ function renderAll() {
 
 // ---------- Search by meaning (step 7b) ----------
 
+/** Matches by meaning shown under the text matches. Scores sit close together, so there is no cut-off by score. */
+const MEANING_SHOWN = 3;
 const MEANING_MIN_CHARS = 3;
 /** Waits for a pause in typing, so each word typed is not its own request. */
 const MEANING_WAIT_MS = 400;
