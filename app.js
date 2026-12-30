@@ -438,9 +438,10 @@ function noteContent(blip) {
     // Indent later lines so a multi-line entry stays one list item.
     lines.push(`- ${date}: ${entry.text.replace(/\n/g, '\n  ')}`);
   }
-  // Links last, one line each: a note as a wiki link, a blip by its title, then the why.
+  // Links last, one line each, then the why. A note links to its file name. A blip links to the
+  // name its own note gets when sent (see obsidianUrl), so the link resolves once that blip is sent.
   for (const l of liveLinks(blip.id)) {
-    const target = l.toKind === 'note' ? `[[${noteName(l.to)}]]` : `"${linkTitle(l)}"`;
+    const target = l.toKind === 'note' ? `[[${noteName(l.to)}]]` : `[[${noteTitle(linkTitle(l))}]]`;
     const why = l.why ? `: ${l.why.replace(/\n/g, '\n  ')}` : '';
     lines.push(`- Linked ${target}${why}`);
   }
