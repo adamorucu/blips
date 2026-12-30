@@ -71,7 +71,7 @@ No server needed beyond the `deletedAt` on entries from step 6.
 - Done when: sharing or pasting a URL creates a link blip, a second save of the same URL (with `utm_` added) shows "Already saved", Read copy appears once the copy is downloaded, and a Just in case blip never shows in the feed but is listed in All.
 
 ### Step 7: related items
-- The server indexes `notes/` and blips, including Just in case blips. Embeddings: AIGW works on the Mac, so use it here. Set up on 30 Dec: an AIGW policy "Blips embeddings" (embedding models only, $1/day cap). The key is in `~/.blips/aigw-key` and the endpoint URL (OpenAI embeddings format) in `~/.blips/aigw-url`, both outside the repo because the repo is public. Model: `baai-bge-m3-interactive` (1024 dimensions, about 8k tokens per input, so long notes are cut or split). It beat `qwen3-embedding-8b-ericai` on a small test (13/14 vs 9/14 top-1), see `~/.blips/setup/embtest.mjs`. The endpoint is on the Ericsson network, so the Pi probably can't reach it. The same model must embed both blips and notes. See the open question on what happens on the Pi.
+- The server indexes `notes/` and blips, including Just in case blips. Embeddings: AIGW works on the Mac, so use it here. Set up on 30 Dec: an AIGW policy "Blips embeddings" (embedding models only, $1/day cap). The key is in `~/.blips/aigw-key` and the endpoint URL (OpenAI embeddings format) in `~/.blips/aigw-url`, both outside the repo because the repo is public. Model: `baai-bge-m3-interactive` (1024 dimensions, about 8k tokens per input, so long notes are cut or split). It beat `qwen3-embedding-8b-ericai` on a small test (13/14 vs 9/14 top-1), see `~/.blips/setup/embtest.mjs`. The endpoint is on the Ericsson network, so the Pi probably can't reach it. The same model must embed both blips and notes. On the Pi, Ollama runs the same model (step 10).
 - What gets embedded: every `.md` file in `notes/` (personal notes included, Adam agreed on 30 Dec) and every blip that isn't deleted. A note is embedded as its file name plus its text without frontmatter. A blip is embedded as its text, the copy title for links, and its visible entries.
 - Where: a table `embeddings` in `blips.db` (kind `note` or `blip`, the note path or blip id, model, a hash of the embedded text, the vector as float32 bytes). About 4 KB per item. Nothing goes into the repo, the vault or the phone. The phone gets only titles and ids back.
 - Keeping it up to date: an item is embedded again only when its text hash or the model changes. Notes: the server scans `BLIPS_VAULT/notes` on start and every 10 minutes, embeds new and changed notes, and removes rows for notes that are gone. Blips: after each sync, the server queues the blips that changed and embeds them in the background a few seconds later, so a burst of edits is one request. Deleted blips lose their row. If embeddings aren't ready (no key) or the gateway fails, related items are empty and the next scan or sync tries again.
@@ -106,14 +106,28 @@ No server needed beyond the `deletedAt` on entries from step 6.
 ## Stage C: move to the Pi
 
 ### Step 10: deploy to the Pi
-- Install Node and Tailscale on the Pi, run the server with systemd, and expose it with `tailscale serve`. Install Tailscale on the phone.
-- Vault: a read-only git clone of `adamorucu/vault`, pulled on a timer. Lessons: `Learning Telecoms` is not a git repo, so the Mac copies `published/` to the Pi with rsync.
-- Embeddings and Claude: settle the open questions below first. If the Pi uses a different embedding model from the Mac, re-embed everything on the Pi.
-- Move the data: export from the GitHub Pages app, install the app from the Pi address, import. Import writes to IndexedDB, and sync uploads it.
+Tested from the phone over SSH on 30 Dec (`~/blips-test`, since removed): the server runs on the Pi, the phone loads it over HTTPS, and bge-m3 embeds on the Pi's CPU.
+
+The Pi: 64-bit ARM (aarch64), Debian 13, 7.6 GB RAM (5 GB available), 37 GB disk free. It already has git 2.47 and Tailscale 1.106, logged in as `pi`, and the phone is on the tailnet. Its address is `https://pi.<tailnet>.ts.net`.
+
+Setup, in order:
+- Node: the server needs Node 22.13 or newer (`node:sqlite`). Debian only has 20.19. Use NodeSource's Node 24 apt repo, which installs `/usr/bin/node` for systemd. Don't use nvm, because it installs under the home folder. The test used the portable `node-v24.24.0-linux-arm64` tarball from nodejs.org, and the server ran on it.
+- Code: clone the public repo (`https://github.com/adamorucu/blips.git`) and run `npm install` in `server/`. npm reports 3 high vulnerabilities, all from `domutils` under `linkedom` (CPU use or a crash on very deeply nested pages, no code execution). Don't run `npm audit fix --force`, because it downgrades `linkedom` to 0.0.2 and breaks readable copies. Give the copy job a time limit, so a bad page only fails its own copy.
+- systemd: a unit that runs `node index.js` in the clone's `server/` as `adam`, with `BLIPS_VAULT`, `BLIPS_LESSONS` and the embedding settings below, and restarts turned on.
+- HTTPS: `tailscale serve --bg 8787`. Serve is now turned on for the tailnet.
+- Vault: a read-only git clone of `adamorucu/vault` (private) with a deploy key that has no write access, `--depth 1` (the full `.git` is 376 MB), pulled on a timer. The Mac's obsidian-git now pushes automatically. The Pi doesn't need Obsidian or Obsidian Sync. Lessons: `Learning Telecoms` is not a git repo, so the Mac copies `published/` to the Pi with rsync.
+- Embeddings: Ollama with `bge-m3`, the same model as AIGW on the Mac. Ollama's install script adds a systemd service. `server/embeddings.js` works with it unchanged: the URL file holds `http://localhost:11434/v1/embeddings`, the key file holds any word, and `BLIPS_EMBED_MODEL=bge-m3`. Ollama's build may give different vectors from AIGW's, so the Pi embeds everything again.
+- Embedding speed on the Pi (CPU only): a short query takes 0.4 s once the model is loaded. Loading takes 25 to 45 s, and Ollama unloads the model after 5 idle minutes. We keep that default (no `OLLAMA_KEEP_ALIVE`), because the wait doesn't matter much. So the first search by meaning after an idle spell hits the 5 s timeout and shows only text matches, and a search half a minute later works. A 20,000-character text took 94 s. At that rate the first scan of the 279 notes (332,000 characters) takes about 25 minutes.
+- Code change for the Pi: the embedding batch size (32) and timeout (60 s) come from config, because a batch of long notes takes longer than 60 s on the Pi. Ollama runs bge-m3 with a 4096-token context, against about 8k on AIGW, so set the context to 8192 or the ends of the longest notes are left out. Only a few notes are that long (90% are under 2,000 characters).
+- Claude: see the open question below.
+- sqlite3: `sudo apt install sqlite3`, for the backup only. The server uses Node's built-in SQLite.
+
+Then:
+- Move the data: export from the GitHub Pages app, install the app from the Pi address, import. Import writes to IndexedDB, and sync uploads it. The Pi address has its own empty IndexedDB, so nothing shows until the import.
 - Readable copies: before the Pi fetches pages, block links to private and local addresses (192.168.x, 10.x, 127.x, the Pi itself), checked after each redirect. On the Mac this doesn't matter, but on the Pi a saved link could otherwise read pages from the home network.
 - Nightly backup: copy the SQLite file with `sqlite3 .backup` on the Pi, and the Mac pulls the copy over the home network when it's on.
 - Done when: the phone uses the Pi app, the blips are in the Pi's database, related items and lessons work on the phone, the app opens in airplane mode, and a backup file exists on the Mac.
-- Needs Adam: Pi access, the Tailscale account, approving installs on the Pi.
+- Needs Adam: approving installs on the Pi (sudo), the vault deploy key on GitHub, and a Claude key. Adam can reach the Pi from the phone over Tailscale and SSH, also away from home. T3 Connect couldn't link the Pi, because "Linked environments" is off in its T3 and doesn't appear in its settings.
 
 ### Step 11: capture Shortcut
 - `POST /api/capture` with the token creates a blip. An iOS Shortcut, also in the share sheet, asks for text (or takes the shared text or URL) and sends it. For a thought it asks only for the text: no type menu.
@@ -126,7 +140,5 @@ No server needed beyond the `deletedAt` on entries from step 6.
 - Import all Things to-dos as blips once, if Blips becomes the to-do app.
 
 ## Open questions
-- Claude moves on the Pi: which API and key. AIGW may have the same network limit as embeddings.
-- Which Pi model and how much RAM. A local embedding model needs about 4 GB or more.
-- Embeddings on the Pi: a local model, or Adam's AIGW embedding API. Check whether AIGW is reachable from the Pi (it may need the Ericsson network) and whether vault text, including Ericsson notes, may be sent to it. If it only works from the Mac, the Mac could embed notes and push the vectors to the Pi, but then new blips can't be embedded while the Mac is away.
-- Is `adamorucu/vault` private? The Pi will clone it with a read-only deploy key.
+- Claude moves on the Pi: which API and key. AIGW is probably only reachable from the Ericsson network, and no model that runs on the Pi is good enough, so this likely means a paid Anthropic API key on the Pi.
+- Does Ollama's bge-m3 on the Pi find the same notes as AIGW's? Check by running `~/.blips/setup/embtest.mjs` against the Pi.
