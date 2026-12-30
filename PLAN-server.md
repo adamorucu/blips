@@ -90,12 +90,12 @@ No server needed beyond the `deletedAt` on entries from step 6.
 - Done when: typing a word finds blips that contain it while offline, and a description with none of the blip's words finds it when the server is up.
 
 ### Step 8: reading notes and lessons
-- Notes render as read-only pages. Editing happens in Obsidian through `obsidian://open`.
-- Lessons are served as they are.
+- Put off (Adam, 30 Dec). A note's arrow opens Obsidian, on the Mac and on the phone (the Obsidian app), and that is enough for now. The phone's vault has the same name, so the same link works there. Read-only note pages in Blips and lessons from `Learning Telecoms/published/` wait until there is a need.
 
 ### Step 9: Claude moves
-- Writing prompts, content suggestions, breaking down quests, then one-off apps (in a sandboxed iframe on a separate origin).
-- The API key stays on the server, never in the app.
+- Writing prompts, content suggestions, breaking down quests, then one-off apps (in a sandboxed iframe on a separate origin). An app is a single HTML page or a Markdown page. The existing lessons in `Learning Telecoms/published/` are not ported.
+- Built in two parts, with a pause for Adam to test between them: 9a the chat (sheet, chat records, sync, streaming replies), then 9b apps.
+- The API key stays on the server, never in the app. Model: `claude-opus-5-5-kiro` through AIGW, with no fallback (Adam, 30 Dec), so a Kiro failure shows as an error and costs nothing. Set up on 30 Dec like the embeddings: its own policy "Blips chat" ($1/day cap), the key in `~/.blips/chat-key` and the endpoint in `~/.blips/chat-url`, never in the repo. The endpoint takes Anthropic's Messages format (`x-api-key`, `anthropic-version`) and streams. Like the embeddings, the Pi probably can't reach it.
 - Chat: a tall sheet over the card, so the blip's title stays visible behind it. Swipe down returns to the card. Past chats for this blip are chips across the top, with "+ New" and a "…" chip (Rename, Start over, Delete). Messages, then the composer at the bottom.
 - Opening the chat: the entry composer gets a small chat button left of the field. With text typed, it sends the text to Claude and opens the sheet. With the field empty, it opens the sheet on the last chat. The card gets no new button.
 - No starting-point buttons (Make an app, Find resources…). You say what you want in the chat.
